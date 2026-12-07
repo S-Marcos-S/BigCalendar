@@ -92,7 +92,7 @@ import com.mss.thebigcalendar.MainActivity
 import com.mss.thebigcalendar.R
 import com.mss.thebigcalendar.update.BigCalendarUpdateInfo
 import com.mss.thebigcalendar.update.BigCalendarUpdateManager
-import com.google.firebase.crashlytics.FirebaseCrashlytics
+import com.mss.thebigcalendar.telemetry.TelemetryManager
 
 class CalendarViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -350,7 +350,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     fun setCrashlyticsEnabled(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.setCrashlyticsEnabled(enabled)
-            FirebaseCrashlytics.getInstance().setCrashlyticsCollectionEnabled(enabled)
+            TelemetryManager.applyConsent(getApplication(), enabled)
             _uiState.update { it.copy(isCrashlyticsEnabled = enabled) }
         }
     }
@@ -4655,7 +4655,6 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         // Agenda via WorkManager para garantir execução mesmo se o usuário fechar o app e tirá-lo dos recentes
         val workData = androidx.work.Data.Builder()
             .putString(com.mss.thebigcalendar.worker.GeminiSchedulerWorker.KEY_PROMPT, prompt)
-            .putString(com.mss.thebigcalendar.worker.GeminiSchedulerWorker.KEY_API_KEY, apiKey)
             .putString(com.mss.thebigcalendar.worker.GeminiSchedulerWorker.KEY_MODEL, _uiState.value.geminiModel)
             .build()
 

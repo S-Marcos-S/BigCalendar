@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.mss.thebigcalendar.crypto.SecretStorage
 import com.mss.thebigcalendar.data.model.CalendarFilterOptions
 import com.mss.thebigcalendar.data.model.Theme
 import com.mss.thebigcalendar.data.model.AppIconMode
@@ -82,13 +83,34 @@ class SettingsRepository(private val context: Context) {
 
     val encryptionPassword: Flow<String> = context.dataStore.data
         .map { preferences ->
-            preferences[PreferencesKeys.ENCRYPTION_PASSWORD] ?: ""
+            val raw = preferences[PreferencesKeys.ENCRYPTION_PASSWORD] ?: ""
+            SecretStorage.decrypt(raw)
         }
 
     suspend fun saveEncryptionSettings(enabled: Boolean, password: String) {
         context.dataStore.edit { preferences ->
             preferences[PreferencesKeys.IS_ENCRYPTION_ENABLED] = enabled
-            preferences[PreferencesKeys.ENCRYPTION_PASSWORD] = password
+            preferences[PreferencesKeys.ENCRYPTION_PASSWORD] = if (password.isEmpty()) {
+                ""
+            } else {
+                SecretStorage.encrypt(password)
+            }
+        }
+    }
+
+    /**
+     * Migrates any legacy plaintext secrets in DataStore to AndroidKeyStore-backed encryption.
+     */
+    suspend fun migrateLegacySecretsIfNeeded() {
+        context.dataStore.edit { preferences ->
+            val storedPassword = preferences[PreferencesKeys.ENCRYPTION_PASSWORD]
+            if (!storedPassword.isNullOrEmpty() && !SecretStorage.isEncryptedValue(storedPassword)) {
+                preferences[PreferencesKeys.ENCRYPTION_PASSWORD] = SecretStorage.encrypt(storedPassword)
+            }
+            val storedApiKey = preferences[PreferencesKeys.GEMINI_API_KEY]
+            if (!storedApiKey.isNullOrEmpty() && !SecretStorage.isEncryptedValue(storedApiKey)) {
+                preferences[PreferencesKeys.GEMINI_API_KEY] = SecretStorage.encrypt(storedApiKey.trim())
+            }
         }
     }
 
@@ -397,12 +419,18 @@ class SettingsRepository(private val context: Context) {
 
         val geminiApiKey: Flow<String> = context.dataStore.data
             .map { preferences ->
-                preferences[PreferencesKeys.GEMINI_API_KEY] ?: ""
+                val raw = preferences[PreferencesKeys.GEMINI_API_KEY] ?: ""
+                SecretStorage.decrypt(raw)
             }
 
         suspend fun saveGeminiApiKey(apiKey: String) {
+            val trimmed = apiKey.trim()
             context.dataStore.edit { preferences ->
-                preferences[PreferencesKeys.GEMINI_API_KEY] = apiKey.trim()
+                preferences[PreferencesKeys.GEMINI_API_KEY] = if (trimmed.isEmpty()) {
+                    ""
+                } else {
+                    SecretStorage.encrypt(trimmed)
+                }
             }
         }
 

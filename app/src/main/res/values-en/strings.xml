@@ -913,8 +913,8 @@
     <string name="synced_devices_title">Synced Devices</string>
     <string name="about_data_encryption_title">About Data Encryption</string>
     <string name="about_data_encryption_desc">Data encryption protects your events and tasks against unauthorized access.\n\n• Zero-Knowledge Privacy: Your data is encrypted directly on your device before being sent to the cloud. Only you, with your password, can decrypt it.\n\n• High-Security Algorithm: We use AES-256 with keys derived from your password using PBKDF2. Neither Google nor app developers can access your data.\n\n• Backup Protection: Local backup files stored on your device are also protected against reading by other apps.</string>
-    <string name="about_crash_reports_title">About Error Reports</string>
-    <string name="about_crash_reports_desc">Error reports help us identify and fix app crashes quickly and automatically.\n\n• Complete Anonymity: We do not collect personally identifiable information such as name, email, tasks, or events. Only system diagnostic data is sent.\n\n• Technical Details: Hardware details (device model, Android version) and crash stack traces are sent.\n\n• Continuous Improvement: This data helps us fix bugs and stability issues before they affect others.</string>
+    <string name="about_crash_reports_title">About Error and Usage Reports</string>
+    <string name="about_crash_reports_desc">Opt-in diagnostics use open-source tools (Aptabase and GlitchTip/Sentry) to identify crashes and count active sessions anonymously.\n\n• Complete Anonymity: We do not collect personally identifiable information such as name, email, tasks, or events.\n\n• Technical Details: When enabled, only anonymous session counts, device model, Android version, and crash stack traces are sent.\n\n• Full Control: Disabled by default; you can turn it on or off at any time.</string>
     <string name="got_it">Got it</string>
     <string name="more_info_crash_reports">More information about error reports</string>
     <string name="unknown_error">Unknown error</string>

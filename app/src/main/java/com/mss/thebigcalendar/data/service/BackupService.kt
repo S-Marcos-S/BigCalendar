@@ -736,6 +736,7 @@ class BackupService(
                     
                     val crashlyticsEnabled = settingsJson.optBoolean("crashlyticsEnabled", false)
                     settingsRepository.setCrashlyticsEnabled(crashlyticsEnabled)
+                    com.mss.thebigcalendar.telemetry.TelemetryManager.applyConsent(context, crashlyticsEnabled)
                     
                     val hasSeenMainOnboarding = settingsJson.optBoolean("hasSeenMainOnboarding", false)
                     settingsRepository.setHasSeenMainOnboarding(hasSeenMainOnboarding)
@@ -1707,10 +1708,11 @@ class BackupService(
         }
 
         try {
+            val encryptionEnabled = settingsRepository.isEncryptionEnabled.first()
             val syncFile = try {
                 val docsDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOCUMENTS)
                 val appDir = File(docsDir, "TheBigCalendar")
-                if (!appDir.exists()) {
+                if (!encryptionEnabled && !appDir.exists()) {
                     appDir.mkdirs()
                 }
                 File(appDir, "TBCalendar_Sync_Data.json")
@@ -1734,16 +1736,26 @@ class BackupService(
             }
             val mergedJson = mergedResult.getOrThrow()
 
-            // Best-effort write to shared JSON file when Scoped Storage permits
-            try {
-                if (syncFile != null) {
-                    syncFile.writeText(mergedJson, Charsets.UTF_8)
+            if (encryptionEnabled) {
+                // When encryption is enabled, never leave plaintext sync JSON on shared external storage;
+                // local synchronization with Viagara Launcher uses UID-verified Binder IPC via LauncherSyncProvider.
+                try {
+                    if (syncFile != null && syncFile.exists()) {
+                        syncFile.delete()
+                    }
+                } catch (_: Exception) {}
+            } else {
+                // Best-effort write to shared JSON file when encryption is off and Scoped Storage permits
+                try {
+                    if (syncFile != null) {
+                        syncFile.writeText(mergedJson, Charsets.UTF_8)
+                    }
+                } catch (e: Exception) {
+                    android.util.Log.w("BackupService", "Skipping fallback sync file write: ${e.message}")
                 }
-            } catch (e: Exception) {
-                android.util.Log.w("BackupService", "Skipping fallback sync file write: ${e.message}")
             }
 
-            // Always notify Viagara Launcher even when external file write is restricted
+            // Always notify Viagara Launcher even when external file write is restricted or suppressed
             try {
                 val broadcastIntent = Intent("dev.viagaralauncher.SYNC_DATA_UPDATED").apply {
                     setPackage(launcherPackage)
@@ -1755,6 +1767,7 @@ class BackupService(
 
             Result.success(Unit)
         } catch (e: Exception) {
+            com.mss.thebigcalendar.telemetry.TelemetryManager.reportError(e, "local_launcher_sync")
             android.util.Log.e("BackupService", "Error during local launcher sync: ${e.message}", e)
             Result.failure(e)
         }

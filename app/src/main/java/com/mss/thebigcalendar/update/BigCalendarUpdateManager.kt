@@ -281,17 +281,53 @@ object BigCalendarUpdateManager {
         return lines.joinToString("\n").trim()
     }
 
+    private fun openHttpsConnection(
+        urlString: String,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        acceptHeader: String? = null
+    ): HttpURLConnection {
+        var currentUrl = urlString
+        var redirects = 0
+        while (redirects < 6) {
+            val url = URL(currentUrl)
+            if (!url.protocol.equals("https", ignoreCase = true)) {
+                throw SecurityException("Only HTTPS connections are allowed: ${url.protocol}")
+            }
+            val connection = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                setRequestProperty("User-Agent", "TheBigCalendar-Android")
+                if (!acceptHeader.isNullOrBlank()) {
+                    setRequestProperty("Accept", acceptHeader)
+                }
+            }
+            val code = connection.responseCode
+            if (code in 300..399) {
+                val location = connection.getHeaderField("Location")
+                connection.disconnect()
+                if (!location.isNullOrBlank()) {
+                    currentUrl = URL(url, location).toString()
+                    redirects++
+                    continue
+                }
+            }
+            return connection
+        }
+        throw IllegalStateException("Too many redirects")
+    }
+
     private fun httpGet(urlString: String): String? {
         var connection: HttpURLConnection? = null
         return try {
-            val url = URL(urlString)
-            connection = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 10_000
-                readTimeout = 10_000
-                setRequestProperty("Accept", "application/vnd.github.v3+json")
-                setRequestProperty("User-Agent", "TheBigCalendar-Android")
-            }
+            connection = openHttpsConnection(
+                urlString = urlString,
+                connectTimeoutMs = 10_000,
+                readTimeoutMs = 10_000,
+                acceptHeader = "application/vnd.github.v3+json"
+            )
             if (connection.responseCode == HttpURLConnection.HTTP_OK) {
                 connection.inputStream.bufferedReader().use { it.readText() }
             } else {
@@ -328,13 +364,11 @@ object BigCalendarUpdateManager {
                 val safeVersion = versionName.replace(Regex("[^A-Za-z0-9._-]"), "_")
                 val targetFile = File(downloadDir, "BigCalendar-$safeVersion.apk")
 
-                val url = URL(downloadUrl)
-                connection = (url.openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = true
-                    connectTimeout = 15_000
-                    readTimeout = 30_000
-                    setRequestProperty("User-Agent", "TheBigCalendar-Android")
-                }
+                connection = openHttpsConnection(
+                    urlString = downloadUrl,
+                    connectTimeoutMs = 15_000,
+                    readTimeoutMs = 30_000
+                )
 
                 if (connection.responseCode != HttpURLConnection.HTTP_OK) {
                     _downloadState.value = BigCalendarDownloadState.Error(

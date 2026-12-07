@@ -3,9 +3,8 @@ package com.mss.thebigcalendar
 import android.app.Application
 import androidx.work.Configuration
 import androidx.work.WorkManager
-import com.google.firebase.crashlytics.FirebaseCrashlytics
-import com.google.firebase.analytics.FirebaseAnalytics
 import com.mss.thebigcalendar.data.repository.SettingsRepository
+import com.mss.thebigcalendar.telemetry.TelemetryManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,17 +31,15 @@ class TheBigCalendarApplication : Application(), Configuration.Provider {
         instance = this
 
         if (isMainProcess()) {
-            // Initialize Crashlytics and Analytics based on user consent in main process
+            // Migrate legacy plaintext secrets and initialize open-source opt-in telemetry
             appScope.launch {
-                if (com.google.firebase.FirebaseApp.getApps(this@TheBigCalendarApplication).isNotEmpty()) {
-                    val settingsRepository = SettingsRepository(this@TheBigCalendarApplication)
-                    val isEnabled = settingsRepository.isCrashlyticsEnabled.first()
-                    FirebaseCrashlytics.getInstance().setCrashlyticsCollectionEnabled(isEnabled)
-                    FirebaseAnalytics.getInstance(this@TheBigCalendarApplication).setAnalyticsCollectionEnabled(isEnabled)
-                }
+                val settingsRepository = SettingsRepository(this@TheBigCalendarApplication)
+                settingsRepository.migrateLegacySecretsIfNeeded()
+                val isEnabled = settingsRepository.isCrashlyticsEnabled.first()
+                TelemetryManager.applyConsent(this@TheBigCalendarApplication, isEnabled)
             }
 
-            // Agendar o RolloverWorker no processo principal
+            // Schedule RolloverWorker in main process
             scheduleRolloverWorker()
         }
     }

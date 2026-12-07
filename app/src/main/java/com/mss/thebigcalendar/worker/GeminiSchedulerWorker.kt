@@ -45,17 +45,18 @@ class GeminiSchedulerWorker(
     companion object {
         private const val TAG = "GeminiSchedulerWorker"
         const val KEY_PROMPT = "gemini_prompt"
-        const val KEY_API_KEY = "gemini_api_key"
         const val KEY_MODEL = "gemini_model"
         const val WORK_NAME = "gemini_scheduler_work"
     }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val prompt = inputData.getString(KEY_PROMPT) ?: return@withContext Result.failure()
-        val apiKey = inputData.getString(KEY_API_KEY) ?: return@withContext Result.failure()
+        val settingsRepository = SettingsRepository(applicationContext)
+        val apiKey = settingsRepository.geminiApiKey.first()
+        if (apiKey.isBlank()) return@withContext Result.failure()
         val model = inputData.getString(KEY_MODEL) ?: GeminiService.DEFAULT_MODEL
 
-        Log.d(TAG, "Iniciando processamento em segundo plano do comando IA: $prompt")
+        Log.d(TAG, "Starting background AI command processing")
 
         val activityRepository = ActivityRepository(applicationContext)
         val recurrenceService = RecurrenceService()
