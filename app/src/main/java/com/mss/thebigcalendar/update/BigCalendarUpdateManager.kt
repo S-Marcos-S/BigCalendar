@@ -399,7 +399,7 @@ object BigCalendarUpdateManager {
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                !context.packageManager.canRequestPackageInstall()
+                !context.packageManager.canRequestPackageInstalls()
             ) {
                 _downloadState.value = BigCalendarDownloadState.Error(
                     context.getString(R.string.update_permission_required)

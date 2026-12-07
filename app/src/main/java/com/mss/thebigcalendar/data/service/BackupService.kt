@@ -55,10 +55,6 @@ class BackupService(
     private val settingsRepository = SettingsRepository(context)
     private val jsonCalendarRepository = JsonCalendarRepository(context)
 
-    companion object {
-        private val localSyncMutex = Mutex()
-    }
-
     private fun getGoogleDriveService(account: GoogleSignInAccount): GoogleDriveService {
         return GoogleDriveService(context, account)
     }
@@ -179,6 +175,7 @@ class BackupService(
         private const val BACKUP_FOLDER = "TBCalendar/Backup"
         private const val BACKUP_FILE_PREFIX = "TBCalendar_Backup_"
         private const val BACKUP_FILE_EXTENSION = ".json"
+        private val localSyncMutex = Mutex()
     }
 
     /**
