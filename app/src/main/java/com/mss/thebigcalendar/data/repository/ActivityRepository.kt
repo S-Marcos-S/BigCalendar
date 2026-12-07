@@ -215,6 +215,19 @@ class ActivityRepository(private val context: Context) {
     }
 
     /**
+     * Atomically replaces all stored activities in a single DataStore transaction.
+     */
+    suspend fun replaceAllActivities(activities: List<Activity>) {
+        context.activitiesDataStore.updateData { currentActivities ->
+            val builder = currentActivities.toBuilder().clearActivities()
+            activities.forEach { activity ->
+                builder.addActivities(activity.toProto())
+            }
+            builder.build()
+        }
+    }
+
+    /**
      * Remove todas as atividades JSON importadas de um calendário específico
      */
     suspend fun deleteJsonActivitiesByCalendar(calendarTitle: String, calendarColor: String) {

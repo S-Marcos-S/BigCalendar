@@ -85,6 +85,19 @@ class DeletedActivityRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Atomically replaces all deleted activities in a single DataStore transaction.
+     */
+    suspend fun replaceAllDeletedActivities(deletedActivities: List<DeletedActivity>) {
+        context.deletedActivitiesDataStore.updateData { currentTrashActivities ->
+            val builder = currentTrashActivities.toBuilder().clearTrashActivities()
+            deletedActivities.forEach { deletedActivity ->
+                builder.addTrashActivities(deletedActivity.toProto())
+            }
+            builder.build()
+        }
+    }
+
     // --- Mappers ---
 
     private fun DeletedActivity.toProto(): TrashActivityProto {

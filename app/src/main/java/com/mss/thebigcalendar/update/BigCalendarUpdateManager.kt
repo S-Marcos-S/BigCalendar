@@ -500,7 +500,7 @@ object BigCalendarUpdateManager {
     }
 
     private fun extractCommitShaFromBody(body: String): String {
-        val regex = Regex("Built automatically from commit '([0-9a-fA-F]{7,40})'")
+        val regex = Regex("Built automatically from commit [`']?([0-9a-fA-F]{7,40})[`']?")
         return regex.find(body)?.groupValues?.getOrNull(1)?.trim() ?: ""
     }
 

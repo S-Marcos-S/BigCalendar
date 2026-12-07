@@ -1657,15 +1657,11 @@ class BackupService(
                 val finalActive = mergedCustomActive + localJsonActive
                 val finalCompleted = mergedCustomCompleted + localJsonCompleted
 
-                activityRepository.clearAllActivities()
-                activityRepository.saveAllActivities(finalActive)
+                activityRepository.replaceAllActivities(finalActive)
+                completedActivityRepository.replaceAllCompletedActivities(finalCompleted)
 
-                completedActivityRepository.clearAllCompletedActivities()
-                completedActivityRepository.saveAllCompletedActivities(finalCompleted)
-
-                deletedActivityRepository.clearAllDeletedActivities()
                 val updatedDeletedActivities = localDeletedReal.filter { it.originalActivity.id in finalDeletedIds }
-                deletedActivityRepository.saveAllDeletedActivities(updatedDeletedActivities)
+                deletedActivityRepository.replaceAllDeletedActivities(updatedDeletedActivities)
 
                 val syncJson = JSONObject().apply {
                     put("backupVersion", "1.1")

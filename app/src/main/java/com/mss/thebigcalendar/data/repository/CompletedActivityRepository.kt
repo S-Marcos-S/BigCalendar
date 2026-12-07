@@ -72,6 +72,19 @@ class CompletedActivityRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Atomically replaces all completed activities in a single DataStore transaction.
+     */
+    suspend fun replaceAllCompletedActivities(activities: List<Activity>) {
+        context.completedActivitiesDataStore.updateData { currentActivities ->
+            val builder = currentActivities.toBuilder().clearActivities()
+            activities.forEach { activity ->
+                builder.addActivities(activity.toProto())
+            }
+            builder.build()
+        }
+    }
+
     // --- Mappers ---
 
     private fun Activity.toProto(): ActivityProto {

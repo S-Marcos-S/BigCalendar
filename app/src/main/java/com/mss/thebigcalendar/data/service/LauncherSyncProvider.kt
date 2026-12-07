@@ -71,36 +71,44 @@ class LauncherSyncProvider : ContentProvider() {
         }
 
         val remoteJson = extras?.getString(KEY_SYNC_JSON)
-        return runBlocking {
-            val backupService = BackupService(
-                context = ctx,
-                activityRepository = ActivityRepository(ctx),
-                deletedActivityRepository = DeletedActivityRepository(ctx),
-                completedActivityRepository = CompletedActivityRepository(ctx)
-            )
-            val result = backupService.syncWithJsonPayload(remoteJson)
-            if (result.isSuccess) {
-                val mergedJson = result.getOrThrow()
-                notifyWidgets(ctx)
-                try {
-                    val refreshIntent = Intent(ACTION_INTERNAL_SYNC_REFRESH).apply {
-                        setPackage(ctx.packageName)
+        return try {
+            runBlocking {
+                val backupService = BackupService(
+                    context = ctx,
+                    activityRepository = ActivityRepository(ctx),
+                    deletedActivityRepository = DeletedActivityRepository(ctx),
+                    completedActivityRepository = CompletedActivityRepository(ctx)
+                )
+                val result = backupService.syncWithJsonPayload(remoteJson)
+                if (result.isSuccess) {
+                    val mergedJson = result.getOrThrow()
+                    notifyWidgets(ctx)
+                    try {
+                        val refreshIntent = Intent(ACTION_INTERNAL_SYNC_REFRESH).apply {
+                            setPackage(ctx.packageName)
+                        }
+                        ctx.sendBroadcast(refreshIntent)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to notify internal UI refresh: ${e.message}")
                     }
-                    ctx.sendBroadcast(refreshIntent)
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to notify internal UI refresh: ${e.message}")
+                    Bundle().apply {
+                        putBoolean(KEY_SUCCESS, true)
+                        putString(KEY_MERGED_JSON, mergedJson)
+                    }
+                } else {
+                    val errorMessage = result.exceptionOrNull()?.message ?: "Unknown sync error"
+                    Log.e(TAG, "Sync failed: $errorMessage", result.exceptionOrNull())
+                    Bundle().apply {
+                        putBoolean(KEY_SUCCESS, false)
+                        putString(KEY_ERROR, errorMessage)
+                    }
                 }
-                Bundle().apply {
-                    putBoolean(KEY_SUCCESS, true)
-                    putString(KEY_MERGED_JSON, mergedJson)
-                }
-            } else {
-                val errorMessage = result.exceptionOrNull()?.message ?: "Unknown sync error"
-                Log.e(TAG, "Sync failed: $errorMessage", result.exceptionOrNull())
-                Bundle().apply {
-                    putBoolean(KEY_SUCCESS, false)
-                    putString(KEY_ERROR, errorMessage)
-                }
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Unexpected provider call error: ${t.message}", t)
+            Bundle().apply {
+                putBoolean(KEY_SUCCESS, false)
+                putString(KEY_ERROR, "${t::class.java.simpleName}: ${t.message}")
             }
         }
     }
@@ -111,7 +119,15 @@ class LauncherSyncProvider : ContentProvider() {
         if (callingUid == Process.myUid()) {
             return
         }
-        val callerPackages = ctx.packageManager.getPackagesForUid(callingUid).orEmpty()
+        val launcherUid = runCatching {
+            ctx.packageManager.getPackageUid(LAUNCHER_PACKAGE, 0)
+        }.getOrNull()
+        if (launcherUid != null && launcherUid == callingUid) {
+            return
+        }
+        val callerPackages = runCatching {
+            ctx.packageManager.getPackagesForUid(callingUid).orEmpty()
+        }.getOrDefault(emptyArray())
         val isAllowed = callerPackages.any { pkg ->
             pkg == LAUNCHER_PACKAGE || pkg == ctx.packageName
         }
