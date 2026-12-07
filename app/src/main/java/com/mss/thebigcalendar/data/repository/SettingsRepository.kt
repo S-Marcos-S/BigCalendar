@@ -72,6 +72,7 @@ class SettingsRepository(private val context: Context) {
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         val GEMINI_VOICE_FEEDBACK = booleanPreferencesKey("gemini_voice_feedback")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
+        val IS_BETA_TESTER = booleanPreferencesKey("is_beta_tester")
     }
 
     val isEncryptionEnabled: Flow<Boolean> = context.dataStore.data
@@ -424,6 +425,17 @@ class SettingsRepository(private val context: Context) {
         suspend fun saveGeminiModel(model: String) {
             context.dataStore.edit { preferences ->
                 preferences[PreferencesKeys.GEMINI_MODEL] = model.trim()
+            }
+        }
+
+        val isBetaTester: Flow<Boolean> = context.dataStore.data
+            .map { preferences ->
+                preferences[PreferencesKeys.IS_BETA_TESTER] ?: com.mss.thebigcalendar.BuildConfig.IS_BETA_BUILD
+            }
+
+        suspend fun setBetaTester(enabled: Boolean) {
+            context.dataStore.edit { preferences ->
+                preferences[PreferencesKeys.IS_BETA_TESTER] = enabled
             }
         }
     }

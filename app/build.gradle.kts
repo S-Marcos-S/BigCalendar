@@ -12,6 +12,22 @@ plugins {
     alias(libs.plugins.firebase.crashlytics)
 }
 
+val gitCommitSha: String = providers.environmentVariable("GITHUB_SHA").orNull?.ifBlank { null } ?: runCatching {
+    providers.exec {
+        commandLine("git", "rev-parse", "HEAD")
+    }.standardOutput.asText.get().trim()
+}.getOrDefault("")
+
+val gitBranchName: String = providers.environmentVariable("GITHUB_REF_NAME").orNull?.ifBlank { null } ?: runCatching {
+    providers.exec {
+        commandLine("git", "rev-parse", "--abbrev-ref", "HEAD")
+    }.standardOutput.asText.get().trim()
+}.getOrDefault("")
+
+val isBetaBuild: Boolean = gitBranchName == "test" || gitBranchName.startsWith("test/") || gitBranchName.contains("beta")
+
+val buildTimeMillis: Long = System.currentTimeMillis()
+
 android {
     namespace = "com.mss.thebigcalendar"
     compileSdk = 36
@@ -26,8 +42,12 @@ android {
         applicationId = "com.mss.thebigcalendar"
         minSdk = 26
         targetSdk = 36
-        versionCode = 58
-        versionName = "1.8.13"
+        versionCode = 59
+        versionName = "1.8.14"
+
+        buildConfigField("String", "GIT_SHA", "\"$gitCommitSha\"")
+        buildConfigField("Long", "BUILD_TIME_MILLIS", "${buildTimeMillis}L")
+        buildConfigField("Boolean", "IS_BETA_BUILD", "$isBetaBuild")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -90,6 +110,7 @@ android {
     buildFeatures {
         // Esta linha continua sendo necessária para o Android Gradle Plugin
         compose = true
+        buildConfig = true
     }
 
     // CORREÇÃO: Este bloco foi removido, pois o novo plugin gerencia isso.

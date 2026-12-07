@@ -90,6 +90,8 @@ import android.app.PendingIntent
 import com.mss.thebigcalendar.widget.EventListWidgetService
 import com.mss.thebigcalendar.MainActivity
 import com.mss.thebigcalendar.R
+import com.mss.thebigcalendar.update.BigCalendarUpdateInfo
+import com.mss.thebigcalendar.update.BigCalendarUpdateManager
 import com.google.firebase.crashlytics.FirebaseCrashlytics
 
 class CalendarViewModel(application: Application) : AndroidViewModel(application) {
@@ -353,6 +355,42 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setBetaTester(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setBetaTester(enabled)
+            _uiState.update { it.copy(isBetaTester = enabled) }
+            BigCalendarUpdateManager.checkForUpdates(
+                context = getApplication(),
+                isBetaTester = enabled,
+                force = true
+            )
+        }
+    }
+
+    fun checkForAppUpdates(
+        force: Boolean = false,
+        onResult: ((BigCalendarUpdateInfo?) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val isBeta = _uiState.value.isBetaTester
+            val info = BigCalendarUpdateManager.checkForUpdates(
+                context = getApplication(),
+                isBetaTester = isBeta,
+                force = force
+            )
+            onResult?.invoke(info)
+        }
+    }
+
+    fun openUpdateDialog() {
+        _uiState.update { it.copy(showUpdateDialog = true) }
+    }
+
+    fun dismissUpdateDialog() {
+        BigCalendarUpdateManager.resetDownloadState()
+        _uiState.update { it.copy(showUpdateDialog = false) }
+    }
+
     fun setEncryptionSettings(enabled: Boolean, password: String) {
         if (!enabled) {
             disableEncryption(password)
@@ -480,18 +518,27 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     
     private val notificationBroadcastReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
-            if (intent?.action == "com.mss.thebigcalendar.ACTIVITY_COMPLETED") {
-                val activityId = intent.getStringExtra("activity_id")
-                if (activityId != null) {
-                    // Atualizar a UI
-                    updateAllDateDependentUI()
+            when (intent?.action) {
+                "com.mss.thebigcalendar.ACTIVITY_COMPLETED" -> {
+                    val activityId = intent.getStringExtra("activity_id")
+                    if (activityId != null) {
+                        updateAllDateDependentUI()
+                    }
+                }
+                com.mss.thebigcalendar.data.service.LauncherSyncProvider.ACTION_INTERNAL_SYNC_REFRESH -> {
+                    loadData()
+                    loadActivitiesForCurrentMonth()
+                    notifyWidgetsOnly()
                 }
             }
         }
     }
     
     private fun registerNotificationBroadcastReceiver() {
-        val filter = android.content.IntentFilter("com.mss.thebigcalendar.ACTIVITY_COMPLETED")
+        val filter = android.content.IntentFilter().apply {
+            addAction("com.mss.thebigcalendar.ACTIVITY_COMPLETED")
+            addAction(com.mss.thebigcalendar.data.service.LauncherSyncProvider.ACTION_INTERNAL_SYNC_REFRESH)
+        }
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
             getApplication<Application>().registerReceiver(notificationBroadcastReceiver, filter, android.content.Context.RECEIVER_NOT_EXPORTED)
         } else {
@@ -745,6 +792,16 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             settingsRepository.isEncryptionEnabled.collect { enabled ->
                 _uiState.update { it.copy(isEncryptionEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            settingsRepository.isBetaTester.collect { enabled ->
+                _uiState.update { it.copy(isBetaTester = enabled) }
+                BigCalendarUpdateManager.checkForUpdates(
+                    context = getApplication(),
+                    isBetaTester = enabled,
+                    force = false
+                )
             }
         }
         viewModelScope.launch {

@@ -15,12 +15,15 @@ import com.mss.thebigcalendar.service.GoogleDriveService
 import com.mss.thebigcalendar.service.NotificationService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.OutputStreamWriter
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import com.mss.thebigcalendar.data.model.CalendarFilterOptions
 import com.mss.thebigcalendar.data.model.Theme
@@ -51,6 +54,10 @@ class BackupService(
     private val notificationService = NotificationService(context)
     private val settingsRepository = SettingsRepository(context)
     private val jsonCalendarRepository = JsonCalendarRepository(context)
+
+    companion object {
+        private val localSyncMutex = Mutex()
+    }
 
     private fun getGoogleDriveService(account: GoogleSignInAccount): GoogleDriveService {
         return GoogleDriveService(context, account)
@@ -970,7 +977,8 @@ class BackupService(
             isFromGoogle = activityJson.optBoolean("isFromGoogle", false),
             excludedDates = parseStringArray(activityJson.optJSONArray("excludedDates")),
             excludedInstances = parseStringArray(activityJson.optJSONArray("excludedInstances")),
-            wikipediaLink = activityJson.optString("wikipediaLink").takeIf { it.isNotEmpty() && it != "null" }, // Preservar link da Wikipedia se existir
+            wikipediaLink = activityJson.optString("wikipediaLink").takeIf { it.isNotEmpty() && it != "null" },
+            rollover = activityJson.optBoolean("rollover", false),
             lastModified = activityJson.optLong("lastModified", 0L)
         )
     }
@@ -1070,6 +1078,7 @@ class BackupService(
         activityJson.put("excludedInstances", excludedInstancesArray)
         
         activityJson.put("wikipediaLink", activity.wikipediaLink ?: "")
+        activityJson.put("rollover", activity.rollover)
         activityJson.put("lastModified", activity.lastModified)
         
         val notificationJson = JSONObject()
@@ -1443,36 +1452,18 @@ class BackupService(
     }
 
     /**
-     * Sincronização local por arquivo compartilhado com a Viagara Launcher.
-     * Salva e lê em formato JSON direto sem criptografia para comunicação no aparelho.
+     * Merges a remote JSON sync payload (for example from Viagara Launcher) with local repositories
+     * and returns the consolidated JSON string ready for both apps.
      */
-    suspend fun syncWithLocalLauncherFile(): Result<Unit> = withContext(Dispatchers.IO) {
-        val launcherPackage = "dev.viagaralauncher"
-        val isLauncherInstalled = try {
-            context.packageManager.getPackageInfo(launcherPackage, 0)
-            true
-        } catch (_: Exception) {
-            false
-        }
+    suspend fun syncWithJsonPayload(remoteJson: String?): Result<String> = withContext(Dispatchers.IO) {
+        localSyncMutex.withLock {
+            try {
+                var remoteActivities = emptyList<Activity>()
+                var remoteCompleted = emptyList<Activity>()
+                var remoteDeletedIds = emptySet<String>()
+                val remoteDeletedTimestamps = mutableMapOf<String, Long>()
 
-        if (!isLauncherInstalled) {
-            return@withContext Result.success(Unit)
-        }
-
-        try {
-            val docsDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOCUMENTS)
-            val appDir = File(docsDir, "TheBigCalendar")
-            if (!appDir.exists()) {
-                appDir.mkdirs()
-            }
-            val syncFile = File(appDir, "TBCalendar_Sync_Data.json")
-
-            var remoteActivities = emptyList<Activity>()
-            var remoteCompleted = emptyList<Activity>()
-            var remoteDeletedIds = emptySet<String>()
-
-            if (syncFile.exists() && syncFile.length() > 0) {
-                val content = syncFile.readText(Charsets.UTF_8)
+                val content = remoteJson?.trim().orEmpty()
                 if (content.isNotBlank() && !com.mss.thebigcalendar.crypto.CryptoHelper.isEncrypted(content)) {
                     val json = JSONObject(content)
 
@@ -1498,6 +1489,18 @@ class BackupService(
                     }
                     remoteCompleted = parsedCompleted
 
+                    val deletedTimestampsObj = json.optJSONObject("deletedActivityTimestamps")
+                    if (deletedTimestampsObj != null) {
+                        val keys = deletedTimestampsObj.keys()
+                        while (keys.hasNext()) {
+                            val idKey = keys.next()
+                            val ts = deletedTimestampsObj.optLong(idKey, 0L)
+                            if (ts > 0L) {
+                                remoteDeletedTimestamps[idKey] = ts
+                            }
+                        }
+                    }
+
                     val parsedDeletedIds = mutableSetOf<String>()
                     val deletedArray = json.optJSONArray("deletedActivities")
                     if (deletedArray != null) {
@@ -1507,132 +1510,166 @@ class BackupService(
                                 if (optObj != null) {
                                     val origObj = optObj.optJSONObject("originalActivity")
                                     val origId = origObj?.optString("id") ?: optObj.optString("id")
-                                    if (!origId.isNullOrEmpty()) parsedDeletedIds.add(origId)
+                                    if (!origId.isNullOrEmpty() && origId != "null") {
+                                        parsedDeletedIds.add(origId)
+                                        val ts = optObj.optLong("deletedAtMs", 0L)
+                                        if (ts > 0L) {
+                                            remoteDeletedTimestamps[origId] = maxOf(
+                                                remoteDeletedTimestamps[origId] ?: 0L,
+                                                ts
+                                            )
+                                        }
+                                    }
                                 } else {
                                     val strId = deletedArray.getString(i)
-                                    if (!strId.isNullOrEmpty()) parsedDeletedIds.add(strId)
+                                    if (!strId.isNullOrEmpty() && strId != "null") parsedDeletedIds.add(strId)
                                 }
                             } catch (_: Exception) {}
                         }
                     }
                     remoteDeletedIds = parsedDeletedIds
                 }
-            }
 
-            // Mesclar com dados locais
-            val localActivities = activityRepository.activities.first()
-            val localCompleted = completedActivityRepository.completedActivities.first()
-            val localDeleted = deletedActivityRepository.deletedActivities.first()
+                // Merge with local repositories
+                val localActivities = activityRepository.activities.first()
+                val localCompleted = completedActivityRepository.completedActivities.first()
+                val localDeleted = deletedActivityRepository.deletedActivities.first()
 
-            val localDeletedReal = localDeleted.filter { it.deletedBy != "sync" }
-            val localDeletedIds = localDeletedReal.map { it.originalActivity.id }.toSet()
-
-            val localCustomActive = localActivities.filter { it.location?.startsWith("JSON_IMPORTED_") != true }
-            val localJsonActive = localActivities.filter { it.location?.startsWith("JSON_IMPORTED_") == true }
-
-            val localCustomCompleted = localCompleted.filter { it.location?.startsWith("JSON_IMPORTED_") != true }
-            val localJsonCompleted = localCompleted.filter { it.location?.startsWith("JSON_IMPORTED_") == true }
-
-            val remoteCustomActive = remoteActivities.filter { it.location?.startsWith("JSON_IMPORTED_") != true }
-            val remoteCustomCompleted = remoteCompleted.filter { it.location?.startsWith("JSON_IMPORTED_") != true }
-
-            // Não marcar como deletadas atividades que estejam ativas localmente
-            val explicitlyActiveIds = localCustomActive.map { it.id }.toSet()
-            val finalDeletedIds = (localDeletedIds + remoteDeletedIds).filter { it !in explicitlyActiveIds }.toSet()
-
-            data class SyncSignature(
-                val title: String,
-                val date: String,
-                val startTime: String?,
-                val endTime: String?,
-                val isAllDay: Boolean,
-                val description: String,
-                val location: String,
-                val activityType: String,
-                val recurrenceRule: String
-            )
-
-            fun Activity.toSyncSignature() = SyncSignature(
-                title = title.trim().lowercase(),
-                date = date,
-                startTime = startTime?.toString(),
-                endTime = endTime?.toString(),
-                isAllDay = isAllDay,
-                description = description?.trim()?.lowercase() ?: "",
-                location = location?.trim()?.lowercase() ?: "",
-                activityType = activityType.name,
-                recurrenceRule = recurrenceRule?.trim()?.lowercase() ?: ""
-            )
-
-            val allCustomActivities = (localCustomActive + remoteCustomActive + localCustomCompleted + remoteCustomCompleted)
-                .filter { it.id !in finalDeletedIds }
-                .distinctBy { it.id }
-
-            val mergedCustomCompleted = mutableListOf<Activity>()
-            val mergedCustomActive = mutableListOf<Activity>()
-
-            val completedSignatures = mutableSetOf<SyncSignature>()
-            val activeSignatures = mutableSetOf<SyncSignature>()
-
-            allCustomActivities.forEach { act ->
-                val id = act.id
-                val localActiveAct = localCustomActive.find { it.id == id }
-                val remoteActiveAct = remoteCustomActive.find { it.id == id }
-                val localCompletedAct = localCustomCompleted.find { it.id == id }
-                val remoteCompletedAct = remoteCustomCompleted.find { it.id == id }
-
-                val activeVersion = if (localActiveAct != null && remoteActiveAct != null) {
-                    if (localActiveAct.lastModified >= remoteActiveAct.lastModified) localActiveAct else remoteActiveAct
-                } else {
-                    localActiveAct ?: remoteActiveAct
+                val localDeletedReal = localDeleted.filter { it.deletedBy != "sync" }
+                val localDeletedTimestampById = localDeletedReal.associate { deleted ->
+                    val ts = try {
+                        deleted.deletedAt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                    } catch (_: Exception) {
+                        0L
+                    }
+                    deleted.originalActivity.id to ts
                 }
+                val localDeletedIds = localDeletedTimestampById.keys
 
-                val completedVersion = if (localCompletedAct != null && remoteCompletedAct != null) {
-                    if (localCompletedAct.lastModified >= remoteCompletedAct.lastModified) localCompletedAct else remoteCompletedAct
-                } else {
-                    localCompletedAct ?: remoteCompletedAct
-                }
+                val localCustomActive = localActivities.filter { it.location?.startsWith("JSON_IMPORTED_") != true }
+                val localJsonActive = localActivities.filter { it.location?.startsWith("JSON_IMPORTED_") == true }
 
-                if (activeVersion != null && completedVersion != null) {
-                    if (activeVersion.lastModified > completedVersion.lastModified) {
+                val localCustomCompleted = localCompleted.filter { it.location?.startsWith("JSON_IMPORTED_") != true }
+                val localJsonCompleted = localCompleted.filter { it.location?.startsWith("JSON_IMPORTED_") == true }
+
+                val remoteCustomActive = remoteActivities.filter { it.location?.startsWith("JSON_IMPORTED_") != true }
+                val remoteCustomCompleted = remoteCompleted.filter { it.location?.startsWith("JSON_IMPORTED_") != true }
+
+                val localCustomById = (localCustomActive + localCustomCompleted).associateBy { it.id }
+                val remoteCustomById = (remoteCustomActive + remoteCustomCompleted).associateBy { it.id }
+
+                val allCandidateDeletedIds = localDeletedIds + remoteDeletedIds
+                val finalDeletedIds = allCandidateDeletedIds.filter { id ->
+                    val localAct = localCustomById[id]
+                    val remoteAct = remoteCustomById[id]
+                    val localDelTs = localDeletedTimestampById[id]
+                    val remoteDelTs = remoteDeletedTimestamps[id]
+
+                    val maxDelTs = maxOf(localDelTs ?: 0L, remoteDelTs ?: 0L)
+                    val maxActLastMod = maxOf(localAct?.lastModified ?: 0L, remoteAct?.lastModified ?: 0L)
+
+                    when {
+                        // Local active item was explicitly restored or modified after deletion
+                        localDelTs == null && localAct != null && remoteDelTs != null -> remoteDelTs >= localAct.lastModified
+                        // Legacy remote delete without timestamp when not actively kept on remote
+                        localDelTs == null && remoteDelTs == null -> remoteAct == null
+                        // Remote item has a newer modification timestamp than deletion
+                        maxDelTs > 0L && maxActLastMod > maxDelTs -> false
+                        else -> true
+                    }
+                }.toSet()
+
+                data class SyncSignature(
+                    val title: String,
+                    val date: String,
+                    val startTime: String?,
+                    val endTime: String?,
+                    val isAllDay: Boolean,
+                    val description: String,
+                    val location: String,
+                    val activityType: String,
+                    val recurrenceRule: String
+                )
+
+                fun Activity.toSyncSignature() = SyncSignature(
+                    title = title.trim().lowercase(),
+                    date = date,
+                    startTime = startTime?.toString(),
+                    endTime = endTime?.toString(),
+                    isAllDay = isAllDay,
+                    description = description?.trim()?.lowercase() ?: "",
+                    location = location?.trim()?.lowercase() ?: "",
+                    activityType = activityType.name,
+                    recurrenceRule = recurrenceRule?.trim()?.lowercase() ?: ""
+                )
+
+                val allCustomActivities = (localCustomActive + remoteCustomActive + localCustomCompleted + remoteCustomCompleted)
+                    .filter { it.id !in finalDeletedIds }
+                    .distinctBy { it.id }
+
+                val mergedCustomCompleted = mutableListOf<Activity>()
+                val mergedCustomActive = mutableListOf<Activity>()
+
+                val completedSignatures = mutableSetOf<SyncSignature>()
+                val activeSignatures = mutableSetOf<SyncSignature>()
+
+                allCustomActivities.forEach { act ->
+                    val id = act.id
+                    val localActiveAct = localCustomActive.find { it.id == id }
+                    val remoteActiveAct = remoteCustomActive.find { it.id == id }
+                    val localCompletedAct = localCustomCompleted.find { it.id == id }
+                    val remoteCompletedAct = remoteCustomCompleted.find { it.id == id }
+
+                    val activeVersion = if (localActiveAct != null && remoteActiveAct != null) {
+                        if (localActiveAct.lastModified >= remoteActiveAct.lastModified) localActiveAct else remoteActiveAct
+                    } else {
+                        localActiveAct ?: remoteActiveAct
+                    }
+
+                    val completedVersion = if (localCompletedAct != null && remoteCompletedAct != null) {
+                        if (localCompletedAct.lastModified >= remoteCompletedAct.lastModified) localCompletedAct else remoteCompletedAct
+                    } else {
+                        localCompletedAct ?: remoteCompletedAct
+                    }
+
+                    if (activeVersion != null && completedVersion != null) {
+                        if (activeVersion.lastModified > completedVersion.lastModified) {
+                            val sig = activeVersion.toSyncSignature()
+                            if (activeSignatures.add(sig)) {
+                                mergedCustomActive.add(activeVersion)
+                            }
+                        } else {
+                            val sig = completedVersion.toSyncSignature()
+                            if (completedSignatures.add(sig)) {
+                                mergedCustomCompleted.add(completedVersion.copy(isCompleted = true, showInCalendar = false))
+                            }
+                        }
+                    } else if (activeVersion != null) {
                         val sig = activeVersion.toSyncSignature()
                         if (activeSignatures.add(sig)) {
                             mergedCustomActive.add(activeVersion)
                         }
-                    } else {
+                    } else if (completedVersion != null) {
                         val sig = completedVersion.toSyncSignature()
                         if (completedSignatures.add(sig)) {
                             mergedCustomCompleted.add(completedVersion.copy(isCompleted = true, showInCalendar = false))
                         }
                     }
-                } else if (activeVersion != null) {
-                    val sig = activeVersion.toSyncSignature()
-                    if (activeSignatures.add(sig)) {
-                        mergedCustomActive.add(activeVersion)
-                    }
-                } else if (completedVersion != null) {
-                    val sig = completedVersion.toSyncSignature()
-                    if (completedSignatures.add(sig)) {
-                        mergedCustomCompleted.add(completedVersion.copy(isCompleted = true, showInCalendar = false))
-                    }
                 }
-            }
 
-            val finalActive = mergedCustomActive + localJsonActive
-            val finalCompleted = mergedCustomCompleted + localJsonCompleted
+                val finalActive = mergedCustomActive + localJsonActive
+                val finalCompleted = mergedCustomCompleted + localJsonCompleted
 
-            activityRepository.clearAllActivities()
-            activityRepository.saveAllActivities(finalActive)
+                activityRepository.clearAllActivities()
+                activityRepository.saveAllActivities(finalActive)
 
-            completedActivityRepository.clearAllCompletedActivities()
-            completedActivityRepository.saveAllCompletedActivities(finalCompleted)
+                completedActivityRepository.clearAllCompletedActivities()
+                completedActivityRepository.saveAllCompletedActivities(finalCompleted)
 
-            deletedActivityRepository.clearAllDeletedActivities()
-            val updatedDeletedActivities = localDeletedReal.filter { it.originalActivity.id in finalDeletedIds }
-            deletedActivityRepository.saveAllDeletedActivities(updatedDeletedActivities)
+                deletedActivityRepository.clearAllDeletedActivities()
+                val updatedDeletedActivities = localDeletedReal.filter { it.originalActivity.id in finalDeletedIds }
+                deletedActivityRepository.saveAllDeletedActivities(updatedDeletedActivities)
 
-            // Escrever arquivo de sincronização atualizado em JSON puro
-            try {
                 val syncJson = JSONObject().apply {
                     put("backupVersion", "1.1")
                     put("createdAt", LocalDateTime.now().toString())
@@ -1651,20 +1688,81 @@ class BackupService(
                     put("deletedActivities", deletedJsonArray)
                 }
 
-                syncFile.writeText(syncJson.toString(), Charsets.UTF_8)
+                Result.success(syncJson.toString())
+            } catch (e: Exception) {
+                android.util.Log.e("BackupService", "Error merging launcher sync payload: ${e.message}", e)
+                Result.failure(e)
+            }
+        }
+    }
 
-                // Enviar broadcast opcional para acordar a Launcher
+    /**
+     * Local synchronization with Viagara Launcher.
+     * Merges data, updates fallback JSON file when writable, and broadcasts update notification.
+     */
+    suspend fun syncWithLocalLauncherFile(): Result<Unit> = withContext(Dispatchers.IO) {
+        val launcherPackage = "dev.viagaralauncher"
+        val isLauncherInstalled = try {
+            context.packageManager.getPackageInfo(launcherPackage, 0)
+            true
+        } catch (_: Exception) {
+            false
+        }
+
+        if (!isLauncherInstalled) {
+            return@withContext Result.success(Unit)
+        }
+
+        try {
+            val syncFile = try {
+                val docsDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOCUMENTS)
+                val appDir = File(docsDir, "TheBigCalendar")
+                if (!appDir.exists()) {
+                    appDir.mkdirs()
+                }
+                File(appDir, "TBCalendar_Sync_Data.json")
+            } catch (_: Exception) {
+                null
+            }
+
+            val existingContent = try {
+                if (syncFile != null && syncFile.exists() && syncFile.length() > 0 && syncFile.canRead()) {
+                    syncFile.readText(Charsets.UTF_8)
+                } else {
+                    null
+                }
+            } catch (_: Exception) {
+                null
+            }
+
+            val mergedResult = syncWithJsonPayload(existingContent)
+            if (mergedResult.isFailure) {
+                return@withContext Result.failure(mergedResult.exceptionOrNull() ?: Exception("Sync merge failed"))
+            }
+            val mergedJson = mergedResult.getOrThrow()
+
+            // Best-effort write to shared JSON file when Scoped Storage permits
+            try {
+                if (syncFile != null) {
+                    syncFile.writeText(mergedJson, Charsets.UTF_8)
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("BackupService", "Skipping fallback sync file write: ${e.message}")
+            }
+
+            // Always notify Viagara Launcher even when external file write is restricted
+            try {
                 val broadcastIntent = Intent("dev.viagaralauncher.SYNC_DATA_UPDATED").apply {
                     setPackage(launcherPackage)
                 }
                 context.sendBroadcast(broadcastIntent)
             } catch (e: Exception) {
-                android.util.Log.e("BackupService", "Aviso ao salvar arquivo de sincronização: ${e.message}", e)
+                android.util.Log.w("BackupService", "Could not notify Viagara Launcher: ${e.message}")
             }
 
             Result.success(Unit)
         } catch (e: Exception) {
-            android.util.Log.e("BackupService", "Erro na sincronização local com a launcher: ${e.message}", e)
+            android.util.Log.e("BackupService", "Error during local launcher sync: ${e.message}", e)
             Result.failure(e)
         }
     }

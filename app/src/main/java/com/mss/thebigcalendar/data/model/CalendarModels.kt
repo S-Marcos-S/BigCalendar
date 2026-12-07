@@ -210,7 +210,11 @@ data class CalendarUiState(
     val activeAiPrintTemplate: CalendarAiTemplateSpec? = null,
     val aiPrintLastReplyMessage: String? = null,
     val aiPrintErrorMessage: String? = null,
-    val aiPrintErrorDetails: String? = null
+    val aiPrintErrorDetails: String? = null,
+
+    // App Update State
+    val isBetaTester: Boolean = com.mss.thebigcalendar.BuildConfig.IS_BETA_BUILD,
+    val showUpdateDialog: Boolean = false
 )
 
 data class SyncedDevice(

@@ -1005,4 +1005,27 @@
     <string name="ai_print_save_dialog_title">Salvar Modelo de Calendário</string>
     <string name="ai_print_saved_success">Modelo salvo com sucesso!</string>
     <string name="ai_print_no_api_key">Chave de API do Gemini não configurada.</string>
+
+    <!-- App Internal Update -->
+    <string name="update_available">Atualização disponível</string>
+    <string name="update_new_version_format">Versão %1$s</string>
+    <string name="update_beta_tag">Beta</string>
+    <string name="update_whats_new">O que há de novo</string>
+    <string name="update_no_changelog">Melhorias gerais e correções de estabilidade.</string>
+    <string name="update_now">Atualizar</string>
+    <string name="update_install_now">Instalar</string>
+    <string name="update_downloading">Baixando...</string>
+    <string name="update_downloading_percent">Baixando (%1$d%%)...</string>
+    <string name="update_installing">Abrindo instalador...</string>
+    <string name="update_later">Mais tarde</string>
+    <string name="update_checking">Verificando atualizações...</string>
+    <string name="update_up_to_date">Você já está na versão mais recente</string>
+    <string name="update_check_failed">Não foi possível verificar atualizações</string>
+    <string name="update_download_failed">Falha no download (%1$s)</string>
+    <string name="update_network_error">Erro de conexão ao baixar atualização</string>
+    <string name="update_permission_required">Permita instalar apps desconhecidos nas configurações para continuar</string>
+    <string name="beta_tester">Testador beta</string>
+    <string name="beta_tester_desc">Receber versões beta de teste antes do lançamento estável</string>
+    <string name="app_version_section">Atualizações do aplicativo</string>
+    <string name="app_current_version_format">Versão atual: %1$s</string>
 </resources>

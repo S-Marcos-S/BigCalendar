@@ -976,4 +976,27 @@
     <string name="gemini_speech_not_supported">Voice recognition not supported on this device. Use typing.</string>
     <string name="gemini_tile_label">Gemini</string>
     <string name="gemini_tile_subtitle">Calendar Assistant</string>
+
+    <!-- App Internal Update -->
+    <string name="update_available">Update available</string>
+    <string name="update_new_version_format">Version %1$s</string>
+    <string name="update_beta_tag">Beta</string>
+    <string name="update_whats_new">What\'s new</string>
+    <string name="update_no_changelog">General improvements and stability fixes.</string>
+    <string name="update_now">Update</string>
+    <string name="update_install_now">Install</string>
+    <string name="update_downloading">Downloading...</string>
+    <string name="update_downloading_percent">Downloading (%1$d%%)...</string>
+    <string name="update_installing">Opening installer...</string>
+    <string name="update_later">Later</string>
+    <string name="update_checking">Checking for updates...</string>
+    <string name="update_up_to_date">You are already on the latest version</string>
+    <string name="update_check_failed">Could not check for updates</string>
+    <string name="update_download_failed">Download failed (%1$s)</string>
+    <string name="update_network_error">Connection error while downloading update</string>
+    <string name="update_permission_required">Allow installing unknown apps in settings to continue</string>
+    <string name="beta_tester">Beta tester</string>
+    <string name="beta_tester_desc">Receive beta test builds before stable release</string>
+    <string name="app_version_section">Application updates</string>
+    <string name="app_current_version_format">Current version: %1$s</string>
 </resources>

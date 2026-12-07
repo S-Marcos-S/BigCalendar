@@ -200,7 +200,8 @@ fun CalendarScreen(
                     },
                     onToggleSidebarFilterVisibility = { filterKey ->
                         viewModel.toggleSidebarFilterVisibility(filterKey)
-                    }
+                    },
+                    onOpenUpdateDialog = { viewModel.openUpdateDialog() }
                 )
             }
         ) {

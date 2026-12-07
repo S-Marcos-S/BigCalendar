@@ -1,6 +1,6 @@
-### Big Calendar v1.8.13
-- Novo tema de vidro translucido (Liquid Glass) com refracao e dispersao cromatica adaptativa.
-- Correcao do nome do mes na barra superior do calendario mensal para exibicao em linha unica.
-- Otimizacao do espacamento e dimensoes dos botoes de acao na barra superior.
-- Esteira automatizada de compilacao e publicacao de releases no GitHub Actions.
+### Big Calendar v1.8.14
+- Sincronizacao direta com a Viagara Launcher via ContentProvider, sem necessidade de permissao total de armazenamento.
+- Inclusao do campo de adiamento automatico (rollover) na sincronizacao com a launcher.
+- Sistema de atualizacao interna para builds estaveis e beta com indicador minimalista no menu lateral.
+- Opcao de canal beta e verificacao manual de atualizacoes nas configuracoes gerais.
 ---
