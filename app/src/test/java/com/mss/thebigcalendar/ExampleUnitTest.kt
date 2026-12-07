@@ -2,6 +2,7 @@ package com.mss.thebigcalendar
 
 import com.google.gson.Gson
 import com.mss.thebigcalendar.data.model.Activity
+import com.mss.thebigcalendar.data.model.ActivityType
 import com.mss.thebigcalendar.data.model.GeminiAction
 import com.mss.thebigcalendar.data.model.GeminiCommandResult
 import com.mss.thebigcalendar.service.RecurrenceService
@@ -16,6 +17,26 @@ import java.time.LocalTime
 class ExampleUnitTest {
     private val recurrenceService = RecurrenceService()
     private val gson = Gson()
+
+    private fun testActivity(
+        id: String,
+        title: String,
+        date: String,
+        startTime: LocalTime? = null,
+        recurrenceRule: String? = null
+    ) = Activity(
+        id = id,
+        title = title,
+        description = null,
+        date = date,
+        startTime = startTime,
+        endTime = null,
+        isAllDay = startTime == null,
+        location = null,
+        categoryColor = "#2196F3",
+        activityType = ActivityType.TASK,
+        recurrenceRule = recurrenceRule
+    )
 
     @Test
     fun addition_isCorrect() {
@@ -98,7 +119,7 @@ class ExampleUnitTest {
 
     @Test
     fun testGenerateRecurringInstances_EveryNHours() {
-        val baseActivity = Activity(
+        val baseActivity = testActivity(
             id = "test_act_hourly",
             title = "Tomar remédio",
             date = "2026-09-05",
@@ -120,7 +141,7 @@ class ExampleUnitTest {
 
     @Test
     fun testGenerateRecurringInstances_EveryNDays() {
-        val baseActivity = Activity(
+        val baseActivity = testActivity(
             id = "test_act_days",
             title = "Treino",
             date = "2026-09-01",
@@ -137,7 +158,7 @@ class ExampleUnitTest {
 
     @Test
     fun testGenerateRecurringInstances_EveryWeek() {
-        val baseActivity = Activity(
+        val baseActivity = testActivity(
             id = "test_act_weekly",
             title = "Reunião semanal",
             date = "2026-09-01",
@@ -154,7 +175,7 @@ class ExampleUnitTest {
 
     @Test
     fun testGenerateRecurringInstances_EveryMonth() {
-        val baseActivity = Activity(
+        val baseActivity = testActivity(
             id = "test_act_monthly",
             title = "Pagar aluguel",
             date = "2026-01-10",
@@ -171,7 +192,7 @@ class ExampleUnitTest {
 
     @Test
     fun testGenerateRecurringInstances_EveryYear() {
-        val baseActivity = Activity(
+        val baseActivity = testActivity(
             id = "test_act_yearly",
             title = "Aniversário",
             date = "2026-05-15",
@@ -188,7 +209,7 @@ class ExampleUnitTest {
 
     @Test
     fun testGenerateRecurringInstances_EveryNYears() {
-        val baseActivity = Activity(
+        val baseActivity = testActivity(
             id = "test_act_n_years",
             title = "Renovação CNH",
             date = "2026-05-15",
