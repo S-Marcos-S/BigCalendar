@@ -22,6 +22,7 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -72,6 +73,7 @@ fun LazyListScope.tasksForSelectedDaySection(
     onTaskLongClick: (String) -> Unit,
     onDeleteClick: (String) -> Unit,
     onCompleteClick: (String) -> Unit,
+    onRevertClick: (String) -> Unit = {},
     onAddTaskClick: () -> Unit,
     onCommemorativeClick: (Activity) -> Unit,
     onUpdateTaskDescription: (Activity, String) -> Unit = { _, _ -> }
@@ -110,13 +112,13 @@ fun LazyListScope.tasksForSelectedDaySection(
 
             IconButton(
                 onClick = onAddTaskClick,
-                modifier = Modifier.size(32.dp)
+                modifier = Modifier.size(44.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.Add,
                     contentDescription = stringResource(id = R.string.add_task_or_event),
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(28.dp)
                 )
             }
         }
@@ -179,6 +181,7 @@ fun LazyListScope.tasksForSelectedDaySection(
                 onTaskLongClick = onTaskLongClick,
                 onDeleteClick = onDeleteClick,
                 onCompleteClick = onCompleteClick,
+                onRevertClick = onRevertClick,
                 onCommemorativeClick = onCommemorativeClick,
                 onUpdateTaskDescription = onUpdateTaskDescription
             )
@@ -198,6 +201,7 @@ fun TasksForSelectedDaySection(
     onTaskLongClick: (String) -> Unit,
     onDeleteClick: (String) -> Unit,
     onCompleteClick: (String) -> Unit,
+    onRevertClick: (String) -> Unit = {},
     onAddTaskClick: () -> Unit,
     onCommemorativeClick: (Activity) -> Unit,
     onUpdateTaskDescription: (Activity, String) -> Unit = { _, _ -> }
@@ -234,13 +238,13 @@ fun TasksForSelectedDaySection(
             
             IconButton(
                 onClick = onAddTaskClick,
-                modifier = Modifier.size(32.dp)
+                modifier = Modifier.size(44.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.Add,
                     contentDescription = stringResource(id = R.string.add_task_or_event),
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(28.dp)
                 )
             }
         }
@@ -267,6 +271,7 @@ fun TasksForSelectedDaySection(
                         onTaskLongClick = onTaskLongClick,
                         onDeleteClick = onDeleteClick,
                         onCompleteClick = onCompleteClick,
+                        onRevertClick = onRevertClick,
                         onCommemorativeClick = onCommemorativeClick,
                         onUpdateTaskDescription = onUpdateTaskDescription
                     )
@@ -285,6 +290,7 @@ fun TaskItem(
     onTaskLongClick: (String) -> Unit,
     onDeleteClick: (String) -> Unit,
     onCompleteClick: (String) -> Unit,
+    onRevertClick: (String) -> Unit = {},
     onCommemorativeClick: (Activity) -> Unit,
     onUpdateTaskDescription: (Activity, String) -> Unit,
     modifier: Modifier = Modifier
@@ -443,6 +449,29 @@ fun TaskItem(
                             }
                         }
                         
+                        Spacer(modifier = Modifier.width(8.dp))
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier
+                                .height(40.dp)
+                                .width(56.dp)
+                                .clickable { onRevertClick(task.id) }
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Undo,
+                                    contentDescription = stringResource(id = R.string.revert_completion),
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+
                         Spacer(modifier = Modifier.width(8.dp))
                     }
 

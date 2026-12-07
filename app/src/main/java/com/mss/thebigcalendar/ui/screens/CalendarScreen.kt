@@ -313,13 +313,13 @@ fun CalendarScreen(
                                         onClick = {
                                             viewModel.openSidebar()
                                         },
-                                        modifier = Modifier.size(36.dp)
+                                        modifier = Modifier.size(44.dp)
                                     ) {
                                         Icon(
                                             Icons.Default.Menu,
                                             stringResource(id = R.string.open_close_menu),
                                             tint = appBarContentColor,
-                                            modifier = Modifier.size(22.dp)
+                                            modifier = Modifier.size(26.dp)
                                         )
                                     }
                                 }
@@ -340,13 +340,13 @@ fun CalendarScreen(
                                         if (uiState.duplicateGroups.isNotEmpty()) {
                                             IconButton(
                                                 onClick = { viewModel.showDuplicateDialog() },
-                                                modifier = Modifier.size(34.dp)
+                                                modifier = Modifier.size(40.dp)
                                             ) {
                                                 Icon(
                                                     Icons.Default.Warning,
                                                     contentDescription = stringResource(id = R.string.duplicate_events_detected),
                                                     tint = androidx.compose.ui.graphics.Color.Red,
-                                                    modifier = Modifier.size(19.dp)
+                                                    modifier = Modifier.size(24.dp)
                                                 )
                                             }
                                         }
@@ -358,30 +358,30 @@ fun CalendarScreen(
                                                     viewModel.openGeminiAssistant()
                                                 }
                                             },
-                                            modifier = Modifier.size(34.dp)
+                                            modifier = Modifier.size(40.dp)
                                         ) {
                                             Icon(
                                                 Icons.Default.AutoAwesome,
                                                 contentDescription = stringResource(id = R.string.gemini_assistant_title),
                                                 tint = appBarContentColor,
-                                                modifier = Modifier.size(19.dp)
+                                                modifier = Modifier.size(24.dp)
                                             )
                                         }
                                         IconButton(
                                             onClick = { viewModel.onSearchIconClick() },
-                                            modifier = Modifier.size(34.dp)
+                                            modifier = Modifier.size(40.dp)
                                         ) {
                                             Icon(
                                                 Icons.Default.Search,
                                                 stringResource(id = R.string.search),
                                                 tint = appBarContentColor,
-                                                modifier = Modifier.size(19.dp)
+                                                modifier = Modifier.size(24.dp)
                                             )
                                         }
                                         IconButton(
                                             onClick = { viewModel.onGoToToday() },
                                             modifier = Modifier
-                                                .size(34.dp)
+                                                .size(40.dp)
                                                 .onGloballyPositioned {
                                                     tutorialCoordinates = tutorialCoordinates + ("today" to it)
                                                 }
@@ -390,13 +390,13 @@ fun CalendarScreen(
                                                 Icons.Default.Today,
                                                 contentDescription = stringResource(id = R.string.go_to_today),
                                                 tint = appBarContentColor,
-                                                modifier = Modifier.size(19.dp)
+                                                modifier = Modifier.size(24.dp)
                                             )
                                         }
                                         IconButton(
                                             onClick = { viewModel.onChartIconClick() },
                                             modifier = Modifier
-                                                .size(34.dp)
+                                                .size(40.dp)
                                                 .onGloballyPositioned {
                                                     tutorialCoordinates = tutorialCoordinates + ("charts" to it)
                                                 }
@@ -405,18 +405,18 @@ fun CalendarScreen(
                                                 Icons.Filled.BarChart,
                                                 stringResource(id = R.string.chart),
                                                 tint = appBarContentColor,
-                                                modifier = Modifier.size(19.dp)
+                                                modifier = Modifier.size(24.dp)
                                             )
                                         }
                                         if (uiState.googleSignInAccount != null) {
                                             IconButton(
                                                 onClick = { viewModel.syncGoogleCalendarSimple() },
-                                                modifier = Modifier.size(34.dp)
+                                                modifier = Modifier.size(40.dp)
                                             ) {
                                                 Icon(
                                                     Icons.Filled.Sync,
                                                     contentDescription = stringResource(id = R.string.sync_now),
-                                                    modifier = Modifier.size(19.dp),
+                                                    modifier = Modifier.size(24.dp),
                                                     tint = appBarContentColor
                                                 )
                                             }
@@ -424,7 +424,7 @@ fun CalendarScreen(
                                         IconButton(
                                             onClick = { viewModel.onTrashIconClick() },
                                             modifier = Modifier
-                                                .size(34.dp)
+                                                .size(40.dp)
                                                 .onGloballyPositioned {
                                                     tutorialCoordinates = tutorialCoordinates + ("trash" to it)
                                                 }
@@ -432,31 +432,31 @@ fun CalendarScreen(
                                             Icon(
                                                 Icons.Default.Delete,
                                                 contentDescription = stringResource(id = R.string.trash),
-                                                modifier = Modifier.size(19.dp),
+                                                modifier = Modifier.size(24.dp),
                                                 tint = appBarContentColor
                                             )
                                         }
                                     } else {
                                         IconButton(
                                             onClick = prevAction,
-                                            modifier = Modifier.size(34.dp)
+                                            modifier = Modifier.size(40.dp)
                                         ) {
                                             Icon(
                                                 Icons.AutoMirrored.Filled.ArrowBack,
                                                 stringResource(id = R.string.previous),
                                                 tint = appBarContentColor,
-                                                modifier = Modifier.size(19.dp)
+                                                modifier = Modifier.size(24.dp)
                                             )
                                         }
                                         IconButton(
                                             onClick = nextAction,
-                                            modifier = Modifier.size(34.dp)
+                                            modifier = Modifier.size(40.dp)
                                         ) {
                                             Icon(
                                                 Icons.AutoMirrored.Filled.ArrowForward,
                                                 stringResource(id = R.string.next),
                                                 tint = appBarContentColor,
-                                                modifier = Modifier.size(19.dp)
+                                                modifier = Modifier.size(24.dp)
                                             )
                                         }
                                     }
@@ -493,19 +493,18 @@ fun CalendarScreen(
                     }
 
                     uiState.activityIdToDelete?.let { activityId ->
-                        var activityToDelete = uiState.activities.find { it.id == activityId }
-                        if (activityToDelete == null && activityId.contains("_")) {
-                            val baseId = activityId.split("_").first()
-                            activityToDelete = uiState.activities.find { it.id == baseId }
-                        }
-                        if (activityToDelete == null && activityId.contains("_")) {
-                            val baseId = activityId.split("_").first()
-                            activityToDelete = uiState.activities.find { 
-                                it.id == baseId || 
-                                (it.id.contains(baseId) && it.id.contains("_"))
+                        val baseCandidate = Regex("^(.+)_\\d{4}-\\d{2}-\\d{2}(?:_.*)?$")
+                            .matchEntire(activityId)
+                            ?.groupValues
+                            ?.getOrNull(1)
+                        val activityToDelete = uiState.activities.find { it.id == activityId }
+                            ?: uiState.completedActivities.find { it.id == activityId }
+                            ?: (baseCandidate ?: activityId.substringBefore("_")).let { baseId ->
+                                uiState.activities.find { it.id == baseId }
+                                    ?: uiState.activities.find { it.id.startsWith("${baseId}_") }
+                                    ?: uiState.completedActivities.find { it.id == baseId }
                             }
-                        }
-                        
+
                         if (activityToDelete != null) {
                             DeleteConfirmationDialog(
                                 activityTitle = activityToDelete.title,
@@ -884,6 +883,7 @@ fun MainCalendarView(
                         onTaskLongClick = { viewModel.onTaskLongPressed(it) },
                         onDeleteClick = { viewModel.requestDeleteActivity(it) },
                         onCompleteClick = { viewModel.markActivityAsCompleted(it) },
+                        onRevertClick = { viewModel.revertCompletedActivity(it) },
                         onAddTaskClick = { viewModel.openCreateActivityModal(activityType = ActivityType.TASK) },
                         onCommemorativeClick = { task ->
                             val date = java.time.LocalDate.parse(task.date)

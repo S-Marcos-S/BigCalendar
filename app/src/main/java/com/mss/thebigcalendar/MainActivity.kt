@@ -397,6 +397,9 @@ class MainActivity : ComponentActivity() {
                                 onDeleteCompletedActivity = { activityId ->
                                     viewModel.deleteCompletedActivity(activityId)
                                 },
+                                onRevertCompletedActivity = { activityId ->
+                                    viewModel.revertCompletedActivity(activityId)
+                                },
                                 unfixHeadersOnScroll = uiState.unfixHeadersOnScroll
                             )
                         }

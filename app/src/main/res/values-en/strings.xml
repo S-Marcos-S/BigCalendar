@@ -999,4 +999,5 @@
     <string name="beta_tester_desc">Receive beta test builds before stable release</string>
     <string name="app_version_section">Application updates</string>
     <string name="app_current_version_format">Current version: %1$s</string>
+    <string name="revert_completion">Undo completion</string>
 </resources>

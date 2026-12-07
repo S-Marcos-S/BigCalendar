@@ -2445,28 +2445,18 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     fun onDeleteActivityConfirm() {
         viewModelScope.launch {
             _uiState.value.activityIdToDelete?.let { activityId ->
-                // Buscar a atividade pelo ID ou, se for instância recorrente, buscar pela atividade base
+                val baseCandidate = Regex("^(.+)_\\d{4}-\\d{2}-\\d{2}(?:_.*)?$")
+                    .matchEntire(activityId)
+                    ?.groupValues
+                    ?.getOrNull(1)
                 var activityToDelete = _uiState.value.activities.find { it.id == activityId }
-                
-                // Se não encontrou pelo ID e parece ser uma instância recorrente, buscar pela atividade base
-                if (activityToDelete == null && activityId.contains("_")) {
-                    val baseId = activityId.split("_").first()
+                    ?: _uiState.value.completedActivities.find { it.id == activityId }
+
+                if (activityToDelete == null && (baseCandidate != null || activityId.contains("_"))) {
+                    val baseId = baseCandidate ?: activityId.substringBefore("_")
                     activityToDelete = _uiState.value.activities.find { it.id == baseId }
-                }
-                
-                // Se ainda não encontrou, buscar por título e regra de recorrência
-                if (activityToDelete == null && activityId.contains("_")) {
-                    val baseId = activityId.split("_").first()
-                    val allActivities = _uiState.value.activities
-                    activityToDelete = allActivities.find { 
-                        it.id == baseId || 
-                        (it.id.contains(baseId) && it.id.contains("_"))
-                    }
-                }
-                
-                // Se ainda não encontrou, buscar nas atividades finalizadas
-                if (activityToDelete == null) {
-                    activityToDelete = _uiState.value.completedActivities.find { it.id == activityId }
+                        ?: _uiState.value.activities.find { it.id.startsWith("${baseId}_") }
+                        ?: _uiState.value.completedActivities.find { it.id == baseId }
                 }
                 
                 if (activityToDelete != null) {
@@ -3241,22 +3231,82 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         }
     }
     
+    fun revertCompletedActivity(activityId: String) {
+        viewModelScope.launch {
+            try {
+                val target = _uiState.value.completedActivities.find { it.id == activityId }
+                    ?: completedActivityRepository.completedActivities.first().find { it.id == activityId }
+                    ?: return@launch
+
+                val now = System.currentTimeMillis()
+                completedActivityRepository.removeCompletedActivity(activityId)
+
+                val instanceMatch = Regex("^(.+)_(\\d{4}-\\d{2}-\\d{2})(?:_.*)?$").matchEntire(activityId)
+                val restoredActivity: Activity = if (instanceMatch != null) {
+                    val baseId = instanceMatch.groupValues[1]
+                    val instanceDate = instanceMatch.groupValues[2]
+                    val existingBase = activityRepository.activities.first().find { it.id == baseId }
+                    if (existingBase != null) {
+                        existingBase.copy(
+                            excludedDates = existingBase.excludedDates - instanceDate,
+                            isCompleted = false,
+                            showInCalendar = true,
+                            lastModified = now
+                        )
+                    } else {
+                        target.copy(
+                            id = baseId,
+                            date = instanceDate,
+                            isCompleted = false,
+                            showInCalendar = true,
+                            recurrenceRule = null,
+                            lastModified = now
+                        )
+                    }
+                } else {
+                    target.copy(
+                        isCompleted = false,
+                        showInCalendar = true,
+                        lastModified = now
+                    )
+                }
+
+                activityRepository.saveActivity(restoredActivity)
+                if (restoredActivity.notificationSettings.isEnabled &&
+                    restoredActivity.notificationSettings.notificationType != NotificationType.NONE
+                ) {
+                    NotificationService(getApplication()).scheduleNotification(restoredActivity)
+                }
+
+                loadData()
+                loadActivitiesForCurrentMonth()
+                notifyWidgetsDataChanged()
+            } catch (e: Exception) {
+                Log.e("CalendarViewModel", "Error reverting completed activity: ${e.message}", e)
+            }
+        }
+    }
+
     fun deleteCompletedActivity(activityId: String) {
         viewModelScope.launch {
             try {
-                // Remover da lista de atividades concluídas
+                val target = _uiState.value.completedActivities.find { it.id == activityId }
+                    ?: completedActivityRepository.completedActivities.first().find { it.id == activityId }
+
+                if (target != null) {
+                    deletedActivityRepository.addDeletedActivity(target)
+                }
                 completedActivityRepository.removeCompletedActivity(activityId)
-                
-                // Atualizar o estado da UI
+
                 _uiState.update { currentState ->
                     currentState.copy(
                         completedActivities = currentState.completedActivities.filter { it.id != activityId }
                     )
                 }
-                
-                println("🗑️ Atividade concluída removida permanentemente: $activityId")
+                updateAllDateDependentUI()
+                notifyWidgetsDataChanged()
             } catch (e: Exception) {
-                println("❌ Erro ao remover atividade concluída: ${e.message}")
+                Log.e("CalendarViewModel", "Error deleting completed activity: ${e.message}", e)
             }
         }
     }
