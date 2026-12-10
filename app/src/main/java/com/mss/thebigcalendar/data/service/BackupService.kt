@@ -1224,6 +1224,81 @@ class BackupService(
         return parsedDeletedIds to remoteDeletedTimestamps
     }
 
+    suspend fun syncActivitiesWithCloud(account: GoogleSignInAccount, providedPassword: String? = null, isDisablingEncryption: Boolean = false): Result<Unit> = withContext(Dispatchers.IO) {
+        cloudSyncMutex.withLock {
+            try {
+                val driveService = getGoogleDriveService(account)
+                val drive = driveService.drive
+
+                // 1. Find latest TBCalendar_Sync_Data.json in Drive appDataFolder
+                val resultList = drive.files().list()
+                    .setSpaces("appDataFolder")
+                    .setQ("name = 'TBCalendar_Sync_Data.json' and trashed = false")
+                    .setOrderBy("modifiedTime desc")
+                    .setFields("files(id, name, modifiedTime)")
+                    .execute()
+                val files = resultList.files ?: emptyList()
+
+                var remoteActivities = emptyList<Activity>()
+                var remoteCompleted = emptyList<Activity>()
+                var remoteDeletedIds = emptySet<String>()
+                var remoteDeletedTimestamps = emptyMap<String, Long>()
+                var remoteDevicesJsonArray = JSONArray()
+                var fileId: String? = null
+
+                if (files.isNotEmpty()) {
+                    val foundFile = files[0]
+                    fileId = foundFile.id
+                    val tempFile = File.createTempFile("temp_sync_download", ".json", context.cacheDir)
+                    try {
+                        tempFile.outputStream().use { outputStream ->
+                            drive.files().get(fileId).executeMediaAndDownloadTo(outputStream)
+                        }
+                        var content = tempFile.readText(Charsets.UTF_8)
+                        if (content.isNotEmpty()) {
+                            if (com.mss.thebigcalendar.crypto.CryptoHelper.isEncrypted(content)) {
+                                val passwordToUse = providedPassword ?: settingsRepository.encryptionPassword.first()
+                                if (passwordToUse.isEmpty()) {
+                                    throw com.mss.thebigcalendar.crypto.DecryptionRequiredException(
+                                        context.getString(R.string.cloud_sync_encrypted_password_required)
+                                    )
+                                }
+                                try {
+                                    content = com.mss.thebigcalendar.crypto.CryptoHelper.decrypt(content, passwordToUse)
+                                    if (!isDisablingEncryption) {
+                                        settingsRepository.saveEncryptionSettings(true, passwordToUse)
+                                    }
+                                } catch (_: Exception) {
+                                    // Never clear locally saved encryption settings on a wrong password attempt
+                                    throw com.mss.thebigcalendar.crypto.DecryptionFailedException(
+                                        context.getString(R.string.cloud_sync_decryption_failed)
+                                    )
+                                }
+                            } else {
+                                if (!isDisablingEncryption) {
+                                    if (!providedPassword.isNullOrEmpty()) {
+                                        settingsRepository.saveEncryptionSettings(true, providedPassword)
+                                    }
+                                }
+                            }
+                            val json = JSONObject(content)
+
+                            val devArray = json.optJSONArray("devices")
+                            if (devArray != null) {
+                                remoteDevicesJsonArray = devArray
+                            }
+
+                            remoteActivities = parseSyncActivitiesArray(json.optJSONArray("activities"))
+                            remoteCompleted = parseSyncActivitiesArray(json.optJSONArray("completedActivities"))
+                            val (parsedDeletedIds, parsedDeletedTs) = parseRemoteDeletedInfo(json)
+                            remoteDeletedIds = parsedDeletedIds
+                            remoteDeletedTimestamps = parsedDeletedTs
+                        }
+                    } finally {
+                        if (tempFile.exists()) tempFile.delete()
+                    }
+                }
+
                 // 2. Serialize local DataStore merge with Launcher sync to prevent overwriting imported calendars
                 val mergeResult = localSyncMutex.withLock {
                     val localActivities = activityRepository.activities.first()
