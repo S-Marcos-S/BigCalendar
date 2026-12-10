@@ -19,6 +19,8 @@ import com.mss.thebigcalendar.data.model.Theme
 import com.mss.thebigcalendar.data.model.AppIconMode
 import com.mss.thebigcalendar.data.model.ViewMode
 import com.mss.thebigcalendar.data.model.JsonSchedule
+import com.mss.thebigcalendar.data.model.JSON_IMPORTED_LOCATION_PREFIX
+import com.mss.thebigcalendar.data.model.belongsToJsonCalendar
 import com.mss.thebigcalendar.data.model.toActivity
 import com.mss.thebigcalendar.data.model.JsonCalendar
 import com.mss.thebigcalendar.data.model.JsonHoliday
@@ -54,7 +56,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -278,6 +283,10 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     private var monthActivitiesJob: Job? = null
     private var deletedActivitiesJob: Job? = null
     private var completedActivitiesJob: Job? = null
+    private var jsonCalendarsJob: Job? = null
+    private val predefinedHealMutex = Mutex()
+    private val attemptedPredefinedHeals = mutableSetOf<String>()
+    private var cachedAllJsonActivities: List<Activity> = emptyList()
     private var cachedCalendarDays: List<CalendarDay>? = null
     private var lastUpdateParams: String? = null
     private var cachedBirthdays: Map<LocalDate, List<Activity>> = emptyMap()
@@ -531,8 +540,13 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
                 com.mss.thebigcalendar.data.service.LauncherSyncProvider.ACTION_INTERNAL_SYNC_REFRESH -> {
-                    loadData()
-                    loadActivitiesForCurrentMonth()
+                    if (monthActivitiesJob?.isActive != true || jsonCalendarsJob?.isActive != true) {
+                        loadData()
+                    } else {
+                        clearCalendarCache()
+                        clearActivityCache()
+                        updateAllDateDependentUI()
+                    }
                     notifyWidgetsOnly()
                 }
             }
@@ -572,8 +586,11 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             append("${state.completedActivities.size}_")
             append("${state.nationalHolidays.size}_")
             append("${state.commemorativeDates.size}_")
-            append("${state.jsonHolidays.size}_")
-            append("${state.jsonCalendars.size}")
+            val jsonHolidayTotal = state.jsonHolidays.values.sumOf { it.size }
+            val visibleJsonSignature = state.jsonCalendars
+                .filter { it.isVisible }
+                .joinToString(",") { "${it.id}:${it.title}:${it.color.toArgb()}" }
+            append("${state.jsonHolidays.size}_${jsonHolidayTotal}_${state.jsonCalendars.size}_${visibleJsonSignature}")
         }
     }
 
@@ -1453,21 +1470,26 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     }
 
     /**
-     * Sincroniza com arquivo local da Viagara Launcher e atualiza dados e widgets
+     * Synchronizes with Viagara Launcher and refreshes local state without dropping imported calendars.
      */
     fun syncWithLauncher() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val result = backupService.syncWithLocalLauncherFile()
                 if (result.isSuccess) {
-                    loadData()
-                    loadActivitiesForCurrentMonth()
                     withContext(Dispatchers.Main) {
+                        if (monthActivitiesJob?.isActive != true || jsonCalendarsJob?.isActive != true) {
+                            loadData()
+                        } else {
+                            clearCalendarCache()
+                            clearActivityCache()
+                            updateAllDateDependentUI()
+                        }
                         notifyWidgetsOnly()
                     }
                 }
             } catch (e: Exception) {
-                Log.e("CalendarViewModel", "Erro ao sincronizar com launcher: ${e.message}", e)
+                Log.e("CalendarViewModel", "Error syncing with launcher: ${e.message}", e)
             }
         }
     }
@@ -3694,7 +3716,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                         clearAllCurrentData()
                         _uiState.update { it.copy(restoreProgress = 0.2f) }
 
-                        result.activities.forEach { activity -> activityRepository.saveActivity(activity) }
+                        activityRepository.replaceAllActivities(result.activities)
                         _uiState.update { it.copy(restoreProgress = 0.5f) }
 
                         result.deletedActivities.forEach { deletedActivity -> deletedActivityRepository.addDeletedActivityEntry(deletedActivity) }
@@ -3844,85 +3866,75 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                 val uri = currentState.selectedJsonUri
                 
                 if (fileName != null && uri != null) {
-                    // Processar o arquivo JSON (salva atividades e depois o calendário)
                     processJsonFile(fileName, uri, title, color)
                 } else if (jsonContent.isNotBlank()) {
-                    // Processar conteúdo JSON digitado diretamente (salva atividades e depois o calendário)
                     processJsonContent(jsonContent, title, color)
                 } else {
-                    Log.e(TAG, "Nem arquivo nem conteúdo JSON fornecidos")
+                    Log.e(TAG, "Neither JSON file nor JSON content provided")
+                }
+
+                closeJsonConfigScreen()
+                if (monthActivitiesJob?.isActive != true || jsonCalendarsJob?.isActive != true) {
+                    loadData()
                 }
                 
-                // Fechar a tela de configuração
-                closeJsonConfigScreen()
-                
-                // Recarregar dados
-                loadData()
-                
             } catch (e: Exception) {
-                Log.e(TAG, "Erro ao salvar configuração JSON", e)
+                Log.e(TAG, "Error saving JSON calendar configuration", e)
             }
         }
     }
-    
-    private suspend fun processJsonFile(fileName: String, uri: android.net.Uri, calendarTitle: String, calendarColor: androidx.compose.ui.graphics.Color) {
-        try {
-            
-            // Ler o arquivo JSON
-            val jsonString = readJsonFile(uri)
-            if (jsonString == null) {
-                Log.e(TAG, "Erro ao ler arquivo JSON")
-                return
-            }
-            
-            // Fazer parse do JSON
-            val jsonArray = JSONArray(jsonString)
-            val schedules = mutableListOf<JsonSchedule>()
-            
-            for (i in 0 until jsonArray.length()) {
-                try {
-                    val jsonObject = jsonArray.getJSONObject(i)
-                    
-                    val name = jsonObject.getString("name")
-                    val date = jsonObject.getString("date")
-                    val summary = try {
-                        jsonObject.optString("summary", null).takeIf { it.isNotEmpty() }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Erro ao obter summary do item $i: ${e.message}")
-                        null
-                    }
-                    val wikipediaLink = try {
-                        jsonObject.optString("wikipediaLink", null).takeIf { it.isNotEmpty() }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Erro ao obter wikipediaLink do item $i: ${e.message}")
-                        null
-                    }
-                    
-                    
-                    val schedule = JsonSchedule(
+
+    private fun parseJsonSchedules(jsonString: String): List<JsonSchedule> {
+        val jsonArray = JSONArray(jsonString)
+        val schedules = mutableListOf<JsonSchedule>()
+        for (i in 0 until jsonArray.length()) {
+            try {
+                val jsonObject = jsonArray.getJSONObject(i)
+                val name = jsonObject.getString("name")
+                val date = jsonObject.getString("date")
+                val summary = try {
+                    jsonObject.optString("summary", "").takeIf { it.isNotEmpty() && it != "null" }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to read summary for JSON item $i: ${e.message}")
+                    null
+                }
+                val wikipediaLink = try {
+                    jsonObject.optString("wikipediaLink", "").takeIf { it.isNotEmpty() && it != "null" }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to read wikipediaLink for JSON item $i: ${e.message}")
+                    null
+                }
+                schedules.add(
+                    JsonSchedule(
                         name = name,
                         date = date,
                         summary = summary,
                         wikipediaLink = wikipediaLink
                     )
-                    schedules.add(schedule)
-                    
-                } catch (e: Exception) {
-                    Log.e(TAG, "Erro ao processar item $i do JSON: ${e.message}")
-                    e.printStackTrace()
-                }
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to parse JSON item $i: ${e.message}")
             }
-            
-            
-            // Converter para Activities
+        }
+        return schedules
+    }
+    
+    private suspend fun processJsonFile(fileName: String, uri: android.net.Uri, calendarTitle: String, calendarColor: androidx.compose.ui.graphics.Color) {
+        try {
+            val jsonString = readJsonFile(uri)
+            if (jsonString == null) {
+                Log.e(TAG, "Failed to read JSON file")
+                return
+            }
+
+            val schedules = parseJsonSchedules(jsonString)
             val activities = schedules.map { jsonSchedule ->
                 jsonSchedule.toActivity(java.time.LocalDate.now().year, calendarTitle, calendarColor)
             }
-            
-            // 1. Salvar no banco de dados primeiro!
+
+            // Persist activities before saving calendar metadata so combined observers never see an empty calendar.
             activityRepository.saveAllActivities(activities)
-            
-            // 2. Criar e salvar o calendário JSON depois, para que ao disparar o collect as atividades já existam
+
             val jsonCalendar = JsonCalendar(
                 id = UUID.randomUUID().toString(),
                 title = calendarTitle,
@@ -3932,78 +3944,28 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                 isVisible = true
             )
             jsonCalendarRepository.saveJsonCalendar(jsonCalendar)
-            
-            // Recarregar atividades para atualizar a UI
+
             loadActivitiesForCurrentMonth()
-            
-            // Atualizar agendamentos JSON para a data selecionada
             updateJsonCalendarActivitiesForSelectedDate()
-            
-            // Notificar widgets sobre a mudança
+
             viewModelScope.launch {
-                delay(500) // Aguardar 500ms para garantir que os dados foram persistidos
+                delay(500)
                 notifyWidgetsDataChanged()
             }
-            
         } catch (e: Exception) {
-            Log.e(TAG, "Erro ao processar arquivo JSON", e)
+            Log.e(TAG, "Error processing JSON file", e)
         }
     }
     
     private suspend fun processJsonContent(jsonContent: String, calendarTitle: String, calendarColor: androidx.compose.ui.graphics.Color) {
         try {
-            
-            
-            
-            // Fazer parse do JSON
-            Log.d(TAG, "JSON string length: ${jsonContent.length}")
-            val jsonArray = JSONArray(jsonContent)
-            val schedules = mutableListOf<JsonSchedule>()
-            
-            for (i in 0 until jsonArray.length()) {
-                try {
-                    val jsonObject = jsonArray.getJSONObject(i)
-                    
-                    val name = jsonObject.getString("name")
-                    val date = jsonObject.getString("date")
-                    val summary = try {
-                        jsonObject.optString("summary", null).takeIf { it.isNotEmpty() }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Erro ao obter summary do item $i: ${e.message}")
-                        null
-                    }
-                    val wikipediaLink = try {
-                        jsonObject.optString("wikipediaLink", null).takeIf { it.isNotEmpty() }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Erro ao obter wikipediaLink do item $i: ${e.message}")
-                        null
-                    }
-                    
-                    
-                    val schedule = JsonSchedule(
-                        name = name,
-                        date = date,
-                        summary = summary,
-                        wikipediaLink = wikipediaLink
-                    )
-                    schedules.add(schedule)
-                    
-                } catch (e: Exception) {
-                    Log.e(TAG, "Erro ao processar item $i do JSON: ${e.message}")
-                    e.printStackTrace()
-                }
-            }
-            
-            
-            // Converter para Activities
+            val schedules = parseJsonSchedules(jsonContent)
             val activities = schedules.map { jsonSchedule ->
                 jsonSchedule.toActivity(java.time.LocalDate.now().year, calendarTitle, calendarColor)
             }
-            
-            // 1. Salvar no banco de dados primeiro!
+
             activityRepository.saveAllActivities(activities)
-            
-            // 2. Criar e salvar o calendário JSON depois
+
             val jsonCalendar = JsonCalendar(
                 id = UUID.randomUUID().toString(),
                 title = calendarTitle,
@@ -4013,21 +3975,16 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                 isVisible = true
             )
             jsonCalendarRepository.saveJsonCalendar(jsonCalendar)
-            
-            // Recarregar atividades para atualizar a UI
+
             loadActivitiesForCurrentMonth()
-            
-            // Atualizar agendamentos JSON para a data selecionada
             updateJsonCalendarActivitiesForSelectedDate()
-            
-            // Notificar widgets sobre a mudança
+
             viewModelScope.launch {
-                delay(500) // Aguardar 500ms para garantir que os dados foram persistidos
+                delay(500)
                 notifyWidgetsDataChanged()
             }
-            
         } catch (e: Exception) {
-            Log.e(TAG, "Erro ao processar conteúdo JSON", e)
+            Log.e(TAG, "Error processing inline JSON content", e)
         }
     }
 
@@ -4052,39 +4009,52 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     }
     
     /**
-     * Carrega os calendários JSON importados
+     * Observes imported JSON calendars together with persisted activities so any import, restore,
+     * or launcher/cloud sync immediately refreshes monthly grid holidays and selected-day sections.
      */
     private fun loadJsonCalendars() {
-        viewModelScope.launch {
-            jsonCalendarRepository.getAllJsonCalendars().collect { calendars ->
-                _uiState.update { it.copy(jsonCalendars = calendars) }
-                // Processar agendamentos JSON como holidays
-                viewModelScope.launch {
-                    processJsonHolidays(calendars)
+        jsonCalendarsJob?.cancel()
+        jsonCalendarsJob = viewModelScope.launch {
+            combine(
+                jsonCalendarRepository.getAllJsonCalendars(),
+                activityRepository.activities
+            ) { calendars, allActivities ->
+                calendars to allActivities
+            }.collect { (calendars, allActivities) ->
+                cachedAllJsonActivities = allActivities.filter {
+                    it.location?.startsWith(JSON_IMPORTED_LOCATION_PREFIX) == true
                 }
-                // Atualizar agendamentos JSON para a data selecionada
-                updateJsonCalendarActivitiesForSelectedDate()
+                val healed = healMissingPredefinedJsonCalendars(calendars, allActivities)
+                if (healed) {
+                    return@collect
+                }
+                _uiState.update { it.copy(jsonCalendars = calendars) }
+                processJsonHolidays(calendars, allActivities)
             }
         }
     }
-    
+
     /**
-     * Processa os calendários JSON e cria holidays para exibição no calendário
+     * Rebuilds the MM-dd lookup map for all visible imported JSON calendars and invalidates caches.
      */
-    private suspend fun processJsonHolidays(calendars: List<JsonCalendar>) {
+    private fun processJsonHolidays(
+        calendars: List<JsonCalendar>,
+        allActivities: List<Activity> = cachedAllJsonActivities
+    ) {
         val jsonHolidaysMap = mutableMapOf<String, MutableList<JsonHoliday>>()
-        
+        val monthDayFormatter = java.time.format.DateTimeFormatter.ofPattern("MM-dd")
+
         calendars.forEach { calendar ->
             if (calendar.isVisible) {
-                // Buscar TODAS as atividades deste calendário (não apenas do mês atual)
-                val calendarActivities = getAllJsonActivitiesForCalendar(calendar)
-                
-                // Converter atividades para JsonHoliday
+                val calendarActivities = allActivities.filter { activity ->
+                    belongsToJsonCalendar(activity, calendar, calendars)
+                }
+
                 calendarActivities.forEach { activity ->
                     try {
                         val activityDate = LocalDate.parse(activity.date)
-                        val monthDay = activityDate.format(java.time.format.DateTimeFormatter.ofPattern("MM-dd"))
-                        
+                        val monthDay = activityDate.format(monthDayFormatter)
+
                         val jsonHoliday = JsonHoliday(
                             id = activity.id,
                             name = activity.title,
@@ -4095,393 +4065,271 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                             calendarTitle = calendar.title,
                             calendarColor = calendar.color
                         )
-                        
+
                         jsonHolidaysMap.getOrPut(monthDay) { mutableListOf() }.add(jsonHoliday)
-                    } catch (e: Exception) {
-                        // Ignorar atividades com data inválida
+                    } catch (_: Exception) {
+                        // Skip activities with invalid dates
                     }
                 }
             }
         }
-        
+
+        clearCalendarCache()
         _uiState.update { it.copy(jsonHolidays = jsonHolidaysMap) }
+        updateJsonCalendarActivitiesForSelectedDate()
         updateAllDateDependentUI()
     }
-    
+
     /**
-     * Busca todas as atividades JSON de um calendário específico
-     * Esta função busca em TODAS as atividades, não apenas do mês atual
-     */
-    private suspend fun getAllJsonActivitiesForCalendar(calendar: JsonCalendar): List<Activity> {
-        return try {
-            // Buscar todas as atividades do repositório (não apenas do mês atual)
-            val allActivities = activityRepository.activities.first()
-            
-            // Filtrar apenas as atividades deste calendário JSON
-            allActivities.filter { activity ->
-                try {
-                    // Verificar se é uma atividade JSON importada
-                    val isJsonActivity = activity.location?.startsWith("JSON_IMPORTED_") == true
-                    
-                    if (!isJsonActivity) {
-                        return@filter false
-                    }
-                    
-                    // Comparar por título/location (preferencial) ou cor
-                    val matchesLocation = activity.location == "JSON_IMPORTED_${calendar.title}"
-                    val activityColorString = activity.categoryColor
-                    val calendarColorString = String.format("#%08X", calendar.color.toArgb())
-                    val matchesColor = activityColorString.equals(calendarColorString, ignoreCase = true)
-                    
-                    matchesLocation || matchesColor
-                } catch (e: Exception) {
-                    false
-                }
-            }
-        } catch (e: Exception) {
-            Log.e("CalendarViewModel", "Erro ao buscar atividades JSON para calendário ${calendar.title}", e)
-            emptyList()
-        }
-    }
-    
-    /**
-     * Atualiza os agendamentos JSON para a data selecionada
+     * Updates the imported JSON calendar sections displayed for the currently selected date.
      */
     private fun updateJsonCalendarActivitiesForSelectedDate() {
         val currentState = _uiState.value
         val selectedDate = currentState.selectedDate
-        val visibleJsonCalendars = currentState.jsonCalendars.filter { it.isVisible }
-        
+        val allCalendars = currentState.jsonCalendars
+        val visibleJsonCalendars = allCalendars.filter { it.isVisible }
+        val sourceActivities = if (cachedAllJsonActivities.isNotEmpty()) {
+            cachedAllJsonActivities
+        } else {
+            currentState.activities.filter { it.location?.startsWith(JSON_IMPORTED_LOCATION_PREFIX) == true }
+        }
+
         val jsonCalendarActivities = mutableMapOf<String, List<Activity>>()
-        
+
         visibleJsonCalendars.forEach { jsonCalendar ->
-            
-            // Filtrar atividades que pertencem a este calendário JSON
-            val calendarActivities = currentState.activities.filter { activity ->
-                // Verificar se a atividade pertence a este calendário JSON
-                val activityColor = try {
-                    Color(android.graphics.Color.parseColor(activity.categoryColor))
-                } catch (e: Exception) {
-                    Color.Blue
-                }
-                
+            val calendarActivities = sourceActivities.filter { activity ->
+                if (!activity.showInCalendar) return@filter false
+                if (!belongsToJsonCalendar(activity, jsonCalendar, allCalendars)) return@filter false
+
                 val activityDate = try {
                     LocalDate.parse(activity.date)
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     null
                 }
-                
-                val isJsonImported = activity.location?.startsWith("JSON_IMPORTED_") == true
-                val dateMatches = activityDate != null && 
-                                  activityDate.month == selectedDate.month && 
-                                  activityDate.dayOfMonth == selectedDate.dayOfMonth
-                val colorMatches = activityColor == jsonCalendar.color
-                
-                dateMatches && colorMatches && activity.showInCalendar && isJsonImported
+                activityDate != null &&
+                    activityDate.month == selectedDate.month &&
+                    activityDate.dayOfMonth == selectedDate.dayOfMonth
             }
-            
-            
+
             if (calendarActivities.isNotEmpty()) {
                 jsonCalendarActivities[jsonCalendar.id] = calendarActivities
             }
         }
-        
-        
-        _uiState.update { 
-            it.copy(jsonCalendarActivitiesForSelectedDate = jsonCalendarActivities) 
+
+        _uiState.update {
+            it.copy(jsonCalendarActivitiesForSelectedDate = jsonCalendarActivities)
         }
     }
-    
+
     /**
-     * Atualiza a visibilidade de um calendário JSON
+     * Updates visibility of an imported JSON calendar and refreshes cached calendar days.
      */
     fun toggleJsonCalendarVisibility(calendarId: String, isVisible: Boolean) {
         viewModelScope.launch {
             jsonCalendarRepository.updateJsonCalendarVisibility(calendarId, isVisible)
-            // Atualizar diretamente o estado local e reprocessar holidays
             val currentCalendars = _uiState.value.jsonCalendars.map { calendar ->
                 if (calendar.id == calendarId) calendar.copy(isVisible = isVisible) else calendar
             }
             _uiState.update { it.copy(jsonCalendars = currentCalendars) }
-            // Limpar holidays existentes e reprocessar apenas os visíveis
-            _uiState.update { it.copy(jsonHolidays = emptyMap()) }
-            viewModelScope.launch { processJsonHolidays(currentCalendars) }
-            updateJsonCalendarActivitiesForSelectedDate()
-            // Atualizar o calendário mensal para refletir as mudanças
-            updateAllDateDependentUI()
+            processJsonHolidays(currentCalendars, cachedAllJsonActivities)
         }
     }
-    
+
     /**
-     * Remove um calendário JSON
+     * Removes an imported JSON calendar from UI state and repository.
      */
     fun removeJsonCalendar(calendarId: String) {
         viewModelScope.launch {
             jsonCalendarRepository.removeJsonCalendar(calendarId)
-            // Atualizar diretamente o estado local e reprocessar holidays
             val currentCalendars = _uiState.value.jsonCalendars.filter { it.id != calendarId }
             _uiState.update { it.copy(jsonCalendars = currentCalendars) }
-            // Limpar holidays existentes e reprocessar apenas os visíveis
-            _uiState.update { it.copy(jsonHolidays = emptyMap()) }
-            viewModelScope.launch { processJsonHolidays(currentCalendars) }
-            updateJsonCalendarActivitiesForSelectedDate()
-            // Atualizar o calendário mensal para refletir as mudanças
-            updateAllDateDependentUI()
+            processJsonHolidays(currentCalendars, cachedAllJsonActivities)
         }
     }
-    
+
     /**
-     * Mostra informações de um agendamento JSON
+     * Shows detail dialog for an imported JSON schedule item.
      */
     fun showJsonHolidayInfo(jsonHoliday: JsonHoliday) {
         _uiState.update { it.copy(jsonHolidayInfoToShow = jsonHoliday) }
     }
-    
+
     /**
-     * Esconde informações do agendamento JSON
+     * Hides detail dialog for an imported JSON schedule item.
      */
     fun hideJsonHolidayInfo() {
         _uiState.update { it.copy(jsonHolidayInfoToShow = null) }
     }
 
     /**
-     * Remove atividades JSON antigas que não têm o campo location marcado corretamente
+     * Removes legacy untagged JSON activities whose location was not marked with JSON_IMPORTED_.
      */
     suspend fun cleanupOldJsonActivities() {
         try {
             val allActivities = activityRepository.activities.firstOrNull() ?: emptyList()
             val jsonCalendars = jsonCalendarRepository.getAllJsonCalendars().firstOrNull() ?: emptyList()
-            
-            // Identificar atividades que são JSON mas não têm location marcado
+
             val oldJsonActivities = allActivities.filter { activity ->
-                // Verificar se é uma atividade JSON baseada na cor e título
-                jsonCalendars.any { jsonCalendar ->
-                    val calendarColorString = String.format("#%08X", jsonCalendar.color.toArgb())
-                    activity.categoryColor == calendarColorString &&
-                    activity.location?.startsWith("JSON_IMPORTED_") != true
+                !activity.isFromGoogle &&
+                    activity.location?.startsWith(JSON_IMPORTED_LOCATION_PREFIX) != true &&
+                    jsonCalendars.any { jsonCalendar ->
+                        val calendarColorString = String.format("#%08X", jsonCalendar.color.toArgb())
+                        activity.categoryColor == calendarColorString
+                    }
+            }
+
+            if (oldJsonActivities.isNotEmpty()) {
+                oldJsonActivities.forEach { activity ->
+                    activityRepository.deleteActivity(activity.id)
+                }
+                loadActivitiesForCurrentMonth()
+            }
+        } catch (e: Exception) {
+            Log.e("CalendarViewModel", "Error cleaning up legacy JSON activities", e)
+        }
+    }
+
+    private data class PredefinedJsonCalendarSpec(
+        val id: String,
+        val rawResourceName: String,
+        val fileName: String,
+        val titleResId: Int,
+        val color: Color
+    )
+
+    private val predefinedCalendarSpecs = listOf(
+        PredefinedJsonCalendarSpec(
+            id = "PREDEFINED_MILITARY_HOLIDAYS",
+            rawResourceName = "military_holidays",
+            fileName = "military_holidays.json",
+            titleResId = R.string.military_holidays,
+            color = Color(0xFF2E7D32)
+        ),
+        PredefinedJsonCalendarSpec(
+            id = "PREDEFINED_SAINTS",
+            rawResourceName = "saints_data",
+            fileName = "saints_data.json",
+            titleResId = R.string.catholic_saint_days,
+            color = Color(0xFFFFA000)
+        ),
+        PredefinedJsonCalendarSpec(
+            id = "PREDEFINED_PROFESSIONAL_DAYS",
+            rawResourceName = "professional_days",
+            fileName = "professional_days.json",
+            titleResId = R.string.professional_days,
+            color = Color(0xFF1976D2)
+        )
+    )
+
+    /**
+     * Automatically re-populates predefined imported calendars if metadata exists in DataStore
+     * while their activities were lost from Proto storage by an older non-atomic sync build.
+     */
+    private suspend fun healMissingPredefinedJsonCalendars(
+        calendars: List<JsonCalendar>,
+        allActivities: List<Activity>
+    ): Boolean {
+        return predefinedHealMutex.withLock {
+            var healedAny = false
+            for (calendar in calendars) {
+                val spec = predefinedCalendarSpecs.find { it.id == calendar.id } ?: continue
+                if (calendar.id in attemptedPredefinedHeals) continue
+
+                val hasActivities = allActivities.any { activity ->
+                    belongsToJsonCalendar(activity, calendar, calendars)
+                }
+                if (!hasActivities) {
+                    attemptedPredefinedHeals.add(calendar.id)
+                    val inserted = seedPredefinedCalendarActivities(
+                        spec = spec,
+                        calendarTitle = calendar.title,
+                        calendarColor = calendar.color
+                    )
+                    if (inserted) {
+                        healedAny = true
+                    }
                 }
             }
-            
-            
-            // Remover atividades JSON antigas
-            oldJsonActivities.forEach { activity ->
-                activityRepository.deleteActivity(activity.id)
+            healedAny
+        }
+    }
+
+    private suspend fun seedPredefinedCalendarActivities(
+        spec: PredefinedJsonCalendarSpec,
+        calendarTitle: String,
+        calendarColor: Color
+    ): Boolean {
+        return try {
+            val context = getApplication<Application>()
+            val rawId = context.resources.getIdentifier(spec.rawResourceName, "raw", context.packageName)
+            if (rawId == 0) {
+                Log.e(TAG, "Missing raw/${spec.rawResourceName} resource")
+                return false
             }
-            
-            // Recarregar dados após limpeza
-            loadActivitiesForCurrentMonth()
-            loadJsonCalendars()
-            
+            val jsonString = context.resources.openRawResource(rawId).use { it.bufferedReader().readText() }
+            val schedules = parseJsonSchedules(jsonString)
+            val activities = schedules.map { jsonSchedule ->
+                jsonSchedule.toActivity(LocalDate.now().year, calendarTitle, calendarColor)
+            }
+            if (activities.isEmpty()) return false
+            activityRepository.saveAllActivities(activities)
+            true
         } catch (e: Exception) {
-            Log.e("CalendarViewModel", "Erro ao limpar atividades JSON antigas", e)
+            Log.e(TAG, "Error seeding predefined JSON calendar ${spec.id}", e)
+            false
+        }
+    }
+
+    private fun launchImportPredefinedCalendar(spec: PredefinedJsonCalendarSpec) {
+        viewModelScope.launch {
+            try {
+                val calendars = jsonCalendarRepository.getAllJsonCalendars().first()
+                val existing = calendars.find { it.id == spec.id }
+                val allActivities = activityRepository.activities.first()
+
+                if (existing != null) {
+                    val hasActivities = allActivities.any { belongsToJsonCalendar(it, existing, calendars) }
+                    if (hasActivities) return@launch
+                    seedPredefinedCalendarActivities(spec, existing.title, existing.color)
+                    loadActivitiesForCurrentMonth()
+                    return@launch
+                }
+
+                val calendarTitle = getApplication<Application>().getString(spec.titleResId)
+                val inserted = seedPredefinedCalendarActivities(spec, calendarTitle, spec.color)
+                if (!inserted) return@launch
+
+                val jsonCalendar = JsonCalendar(
+                    id = spec.id,
+                    title = calendarTitle,
+                    color = spec.color,
+                    fileName = spec.fileName,
+                    importDate = System.currentTimeMillis(),
+                    isVisible = true
+                )
+                jsonCalendarRepository.saveJsonCalendar(jsonCalendar)
+
+                loadActivitiesForCurrentMonth()
+                viewModelScope.launch {
+                    delay(500)
+                    notifyWidgetsDataChanged()
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error importing predefined JSON calendar ${spec.id}", e)
+            }
         }
     }
 
     fun importPredefinedMilitaryCalendar() {
-        viewModelScope.launch {
-            try {
-                val alreadyImported = jsonCalendarRepository.getAllJsonCalendars().first().any { it.id == "PREDEFINED_MILITARY_HOLIDAYS" }
-                if (alreadyImported) return@launch
-                
-                val context = getApplication<Application>()
-                val rawId = context.resources.getIdentifier("military_holidays", "raw", context.packageName)
-                if (rawId == 0) {
-                    Log.e(TAG, "Recurso raw/military_holidays não encontrado")
-                    return@launch
-                }
-                val inputStream = context.resources.openRawResource(rawId)
-                val jsonString = inputStream.use { it.bufferedReader().readText() }
-                
-                val calendarTitle = getApplication<Application>().getString(R.string.military_holidays)
-                val calendarColor = androidx.compose.ui.graphics.Color(0xFF2E7D32)
-                
-                val jsonArray = JSONArray(jsonString)
-                val schedules = mutableListOf<JsonSchedule>()
-                for (i in 0 until jsonArray.length()) {
-                    val jsonObject = jsonArray.getJSONObject(i)
-                    val name = jsonObject.getString("name")
-                    val date = jsonObject.getString("date")
-                    val summary = try {
-                        jsonObject.optString("summary", null).takeIf { it.isNotEmpty() }
-                    } catch (e: Exception) {
-                        null
-                    }
-                    val wikipediaLink = try {
-                        jsonObject.optString("wikipediaLink", null).takeIf { it.isNotEmpty() }
-                    } catch (e: Exception) {
-                        null
-                    }
-                    schedules.add(JsonSchedule(name, date, summary, wikipediaLink))
-                }
-                
-                val activities = schedules.map { jsonSchedule ->
-                    jsonSchedule.toActivity(java.time.LocalDate.now().year, calendarTitle, calendarColor)
-                }
-                
-                // 1. Salvar no banco de dados primeiro!
-                activityRepository.saveAllActivities(activities)
-                
-                // 2. Salvar o calendário depois
-                val jsonCalendar = JsonCalendar(
-                    id = "PREDEFINED_MILITARY_HOLIDAYS",
-                    title = calendarTitle,
-                    color = calendarColor,
-                    fileName = "military_holidays.json",
-                    importDate = System.currentTimeMillis(),
-                    isVisible = true
-                )
-                jsonCalendarRepository.saveJsonCalendar(jsonCalendar)
-                
-                // Recarregar atividades para atualizar a UI
-                loadActivitiesForCurrentMonth()
-                updateJsonCalendarActivitiesForSelectedDate()
-                
-                viewModelScope.launch {
-                    delay(500)
-                    notifyWidgetsDataChanged()
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Erro ao importar feriados militares predefinidos", e)
-            }
-        }
+        launchImportPredefinedCalendar(predefinedCalendarSpecs[0])
     }
 
     fun importPredefinedSaintsCalendar() {
-        viewModelScope.launch {
-            try {
-                val alreadyImported = jsonCalendarRepository.getAllJsonCalendars().first().any { it.id == "PREDEFINED_SAINTS" }
-                if (alreadyImported) return@launch
-                
-                val context = getApplication<Application>()
-                val rawId = context.resources.getIdentifier("saints_data", "raw", context.packageName)
-                if (rawId == 0) {
-                    Log.e(TAG, "Recurso raw/saints_data não encontrado")
-                    return@launch
-                }
-                val inputStream = context.resources.openRawResource(rawId)
-                val jsonString = inputStream.use { it.bufferedReader().readText() }
-                
-                val calendarTitle = getApplication<Application>().getString(R.string.catholic_saint_days)
-                val calendarColor = androidx.compose.ui.graphics.Color(0xFFFFA000)
-                
-                val jsonArray = JSONArray(jsonString)
-                val schedules = mutableListOf<JsonSchedule>()
-                for (i in 0 until jsonArray.length()) {
-                    val jsonObject = jsonArray.getJSONObject(i)
-                    val name = jsonObject.getString("name")
-                    val date = jsonObject.getString("date")
-                    val summary = try {
-                        jsonObject.optString("summary", null).takeIf { it.isNotEmpty() }
-                    } catch (e: Exception) {
-                        null
-                    }
-                    val wikipediaLink = try {
-                        jsonObject.optString("wikipediaLink", null).takeIf { it.isNotEmpty() }
-                    } catch (e: Exception) {
-                        null
-                    }
-                    schedules.add(JsonSchedule(name, date, summary, wikipediaLink))
-                }
-                
-                val activities = schedules.map { jsonSchedule ->
-                    jsonSchedule.toActivity(java.time.LocalDate.now().year, calendarTitle, calendarColor)
-                }
-                
-                // 1. Salvar no banco de dados primeiro!
-                activityRepository.saveAllActivities(activities)
-                
-                // 2. Salvar o calendário depois
-                val jsonCalendar = JsonCalendar(
-                    id = "PREDEFINED_SAINTS",
-                    title = calendarTitle,
-                    color = calendarColor,
-                    fileName = "saints_data.json",
-                    importDate = System.currentTimeMillis(),
-                    isVisible = true
-                )
-                jsonCalendarRepository.saveJsonCalendar(jsonCalendar)
-                
-                // Recarregar atividades para atualizar a UI
-                loadActivitiesForCurrentMonth()
-                updateJsonCalendarActivitiesForSelectedDate()
-                
-                viewModelScope.launch {
-                    delay(500)
-                    notifyWidgetsDataChanged()
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Erro ao importar santos católicos predefinidos", e)
-            }
-        }
+        launchImportPredefinedCalendar(predefinedCalendarSpecs[1])
     }
 
     fun importPredefinedProfessionalDaysCalendar() {
-        viewModelScope.launch {
-            try {
-                val alreadyImported = jsonCalendarRepository.getAllJsonCalendars().first().any { it.id == "PREDEFINED_PROFESSIONAL_DAYS" }
-                if (alreadyImported) return@launch
-                
-                val context = getApplication<Application>()
-                val rawId = context.resources.getIdentifier("professional_days", "raw", context.packageName)
-                if (rawId == 0) {
-                    Log.e(TAG, "Recurso raw/professional_days não encontrado")
-                    return@launch
-                }
-                val inputStream = context.resources.openRawResource(rawId)
-                val jsonString = inputStream.use { it.bufferedReader().readText() }
-                
-                val calendarTitle = getApplication<Application>().getString(R.string.professional_days)
-                val calendarColor = androidx.compose.ui.graphics.Color(0xFF1976D2)
-                
-                val jsonArray = JSONArray(jsonString)
-                val schedules = mutableListOf<JsonSchedule>()
-                for (i in 0 until jsonArray.length()) {
-                    val jsonObject = jsonArray.getJSONObject(i)
-                    val name = jsonObject.getString("name")
-                    val date = jsonObject.getString("date")
-                    val summary = try {
-                        jsonObject.optString("summary", null).takeIf { it.isNotEmpty() }
-                    } catch (e: Exception) {
-                        null
-                    }
-                    val wikipediaLink = try {
-                        jsonObject.optString("wikipediaLink", null).takeIf { it.isNotEmpty() }
-                    } catch (e: Exception) {
-                        null
-                    }
-                    schedules.add(JsonSchedule(name, date, summary, wikipediaLink))
-                }
-                
-                val activities = schedules.map { jsonSchedule ->
-                    jsonSchedule.toActivity(java.time.LocalDate.now().year, calendarTitle, calendarColor)
-                }
-                
-                // 1. Salvar no banco de dados primeiro!
-                activityRepository.saveAllActivities(activities)
-                
-                // 2. Salvar o calendário depois
-                val jsonCalendar = JsonCalendar(
-                    id = "PREDEFINED_PROFESSIONAL_DAYS",
-                    title = calendarTitle,
-                    color = calendarColor,
-                    fileName = "professional_days.json",
-                    importDate = System.currentTimeMillis(),
-                    isVisible = true
-                )
-                jsonCalendarRepository.saveJsonCalendar(jsonCalendar)
-                
-                // Recarregar atividades para atualizar a UI
-                loadActivitiesForCurrentMonth()
-                updateJsonCalendarActivitiesForSelectedDate()
-                
-                viewModelScope.launch {
-                    delay(500)
-                    notifyWidgetsDataChanged()
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Erro ao importar datas profissionais predefinidas", e)
-            }
-        }
+        launchImportPredefinedCalendar(predefinedCalendarSpecs[2])
     }
 
     // ===== GEMINI ASSISTANT FUNCTIONS =====

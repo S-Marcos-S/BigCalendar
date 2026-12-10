@@ -2,22 +2,23 @@ package com.mss.thebigcalendar.data.model
 
 import androidx.compose.ui.graphics.toArgb
 import java.time.LocalDate
-import java.time.LocalTime
-import java.time.format.DateTimeFormatter
+import java.time.Year
 import java.util.UUID
 
+internal const val JSON_IMPORTED_LOCATION_PREFIX = "JSON_IMPORTED_"
+
 /**
- * Representa um agendamento importado de arquivo JSON
+ * Schedule item parsed from an imported JSON calendar file.
  */
 data class JsonSchedule(
     val name: String,
-    val date: String, // Formato MM-dd (ex: "01-20")
-    val summary: String? = null, // Descrição/resumo do agendamento
-    val wikipediaLink: String? = null // Link para mais informações
+    val date: String, // MM-dd format (e.g., "01-20")
+    val summary: String? = null,
+    val wikipediaLink: String? = null
 )
 
 /**
- * Representa a estrutura completa do arquivo JSON de agendamentos
+ * Root wrapper structure for JSON schedule payloads.
  */
 data class JsonScheduleData(
     val title: String,
@@ -26,46 +27,84 @@ data class JsonScheduleData(
 )
 
 /**
- * Converte JsonSchedule para Activity
+ * Converts a [JsonSchedule] into a local-only [Activity] tagged with [JSON_IMPORTED_LOCATION_PREFIX].
  */
 fun JsonSchedule.toActivity(
     year: Int,
     calendarTitle: String,
     calendarColor: androidx.compose.ui.graphics.Color
 ): Activity {
-    val scheduleDate = LocalDate.of(year, 
-        date.split("-")[0].toInt(), 
-        date.split("-")[1].toInt()
-    )
-    
-    // Debug log
-    android.util.Log.d("JsonSchedule", "🔄 Convertendo JsonSchedule para Activity:")
-    android.util.Log.d("JsonSchedule", "  📋 Name: $name")
-    android.util.Log.d("JsonSchedule", "  🔗 Wikipedia Link: $wikipediaLink")
-    android.util.Log.d("JsonSchedule", "  📅 Date: $date")
-    
+    val dateParts = date.split("-")
+    val month = dateParts[0].toInt()
+    val day = dateParts[1].toInt()
+    // Ensure leap-day entries (02-29) always parse cleanly even in non-leap import years.
+    val effectiveYear = if (month == 2 && day == 29 && !Year.isLeap(year.toLong())) 2024 else year
+    val scheduleDate = LocalDate.of(effectiveYear, month, day)
+
     return Activity(
         id = UUID.randomUUID().toString(),
         title = name,
         description = summary ?: "",
         date = scheduleDate.toString(),
-        startTime = null, // Sem hora específica
-        endTime = null, // Sem hora específica
-        isAllDay = true, // Evento de dia inteiro
+        startTime = null,
+        endTime = null,
+        isAllDay = true,
         categoryColor = String.format("#%08X", calendarColor.toArgb()),
-        activityType = ActivityType.EVENT, // Todos são eventos por padrão
+        activityType = ActivityType.EVENT,
         recurrenceRule = null,
         notificationSettings = NotificationSettings(),
         isCompleted = false,
-        visibility = VisibilityLevel.MEDIUM, // Visibilidade média por padrão
+        visibility = VisibilityLevel.MEDIUM,
         showInCalendar = true,
         isFromGoogle = false,
         excludedDates = emptyList(),
-        // Marcar como atividade JSON importada usando o campo location
-        // (que não é usado para atividades JSON)
-        location = "JSON_IMPORTED_${calendarTitle}",
-        wikipediaLink = wikipediaLink // Preservar o link da Wikipedia
-    ).also { activity ->
-        android.util.Log.d("JsonSchedule", "  ✅ Activity criada com Wikipedia Link: ${activity.wikipediaLink}")
+        // Mark as imported JSON item so sync layers keep it exclusively in Big Calendar.
+        location = "${JSON_IMPORTED_LOCATION_PREFIX}${calendarTitle}",
+        wikipediaLink = wikipediaLink
+    )
+}
+
+internal fun parseCategoryColorArgb(colorHex: String?): Int? {
+    if (colorHex.isNullOrBlank()) return null
+    val hex = colorHex.trim().removePrefix("#")
+    val parsed = hex.toLongOrNull(16) ?: return null
+    return when (hex.length) {
+        6 -> (0xFF000000L or parsed).toInt()
+        8 -> parsed.toInt()
+        else -> null
     }
+}
+
+/**
+ * Returns true if [activity] is an imported JSON item belonging to [calendar].
+ * Prefers exact title-tag matching and only falls back to color matching for legacy untagged entries
+ * or when no other registered calendar claims the activity's title tag.
+ */
+internal fun belongsToJsonCalendar(
+    activity: Activity,
+    calendar: JsonCalendar,
+    allCalendars: List<JsonCalendar>
+): Boolean {
+    val location = activity.location ?: return false
+    if (!location.startsWith(JSON_IMPORTED_LOCATION_PREFIX)) return false
+
+    val expectedLocation = "$JSON_IMPORTED_LOCATION_PREFIX${calendar.title}"
+    if (location == expectedLocation) return true
+
+    val hasDistinctTitleTag = location.length > JSON_IMPORTED_LOCATION_PREFIX.length
+    if (hasDistinctTitleTag && allCalendars.any { other ->
+            other.id != calendar.id && location == "$JSON_IMPORTED_LOCATION_PREFIX${other.title}"
+        }
+    ) {
+        return false
+    }
+
+    val calendarArgb = calendar.color.toArgb()
+    val activityArgb = parseCategoryColorArgb(activity.categoryColor)
+    if (activityArgb != null) {
+        return activityArgb == calendarArgb
+    }
+
+    val calendarColorString = String.format("#%08X", calendarArgb)
+    return activity.categoryColor.equals(calendarColorString, ignoreCase = true)
 }

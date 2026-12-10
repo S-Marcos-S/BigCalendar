@@ -60,8 +60,8 @@ flowchart LR
 
 ### 2.1. Camada de Apresentação e Estado (`CalendarViewModel`)
 - `CalendarViewModel` mantém um único `StateFlow<CalendarUiState>` consumido pelas telas (`CalendarScreen`, `CreateActivityScreen`, `SyncSettingsScreen`, `BackupScreen`, `TrashScreen`, `CompletedTasksScreen`, etc.).
-- **Ciclo de observação controlado:** A observação de atividades do mês (`observeActivitiesForMonth`) e dos repositórios de lixeira/concluídas cancela o `Job` anterior antes de iniciar um novo `collect`, evitando coletores duplicados após trocas de mês, restaurações ou sincronizações.
-- **Cache de grade mensal:** `updateCalendarDays()` e `updateTasksForSelectedDate()` utilizam chaves de cache em memória (`cachedCalendarDays`, `cachedBirthdays`, `cachedNotes`) invalidadas explicitamente em mutações.
+- **Ciclo de observação controlado:** A observação de atividades do mês (`observeActivitiesForMonth`), dos repositórios de lixeira/concluídas e da combinação de calendários JSON importados com atividades (`loadJsonCalendars` via `combine`) cancela o `Job` anterior antes de iniciar um novo `collect`, evitando coletores duplicados e mantendo `jsonHolidays` e `jsonCalendarActivitiesForSelectedDate` sempre sincronizados após importações, restaurações e sincronizações (com auto-recuperação de calendários predefinidos caso as atividades locais tenham sido perdidas por builds anteriores).
+- **Cache de grade mensal:** `updateCalendarDays()` e `updateTasksForSelectedDate()` utilizam chaves de cache em memória (`cachedCalendarDays`, `cachedBirthdays`, `cachedNotes`, incluindo contagem e assinatura de visibilidade dos calendários JSON) invalidadas explicitamente em mutações.
 
 ### 2.2. Persistência Local e Integridade dos Dados
 
@@ -147,9 +147,9 @@ sequenceDiagram
 
 ### 5.2. Sincronização Cross-Device via Google Drive (`BackupService.syncActivitiesWithCloud` & Desktop)
 - Armazena o estado consolidado em `TBCalendar_Sync_Data.json` na pasta oculta `appDataFolder` do usuário.
-- Serializado com `cloudSyncMutex` no Android e no Desktop para evitar condições de corrida entre execuções simultâneas.
+- Serializado com `cloudSyncMutex` no Android e no Desktop para evitar condições de corrida entre execuções na nuvem, e com `localSyncMutex` em `BackupService` ao ler, mesclar (`mergeSyncState`) e gravar os repositórios locais, evitando que sincronizações com o Drive e com a Viagara Launcher sobrescrevam calendários JSON importados (`JSON_IMPORTED_*`).
 - **Resolução de conflitos (`mergeSyncState`):**
-  - Itens JSON importados (`JSON_IMPORTED_*`) permanecem estritamente locais e não poluem a nuvem.
+  - Itens JSON importados (`JSON_IMPORTED_*`) permanecem estritamente locais (preservados em `finalActive`/`finalCompleted`, mas omitidos de `mergedCustomActive`/`mergedCustomCompleted` e da saída enviada à Viagara Launcher e ao Drive).
   - Conflitos de edição entre dispositivos são resolvidos pelo maior `lastModified`.
   - Conflitos entre exclusão e restauração/edição usam `deletedActivityTimestamps` vs. `lastModified`: uma atividade restaurada ou modificada após o timestamp de exclusão prevalece sobre a exclusão antiga.
   - Atualiza a lista de dispositivos ativos (`devices`) mantendo registros dos últimos 30 dias.

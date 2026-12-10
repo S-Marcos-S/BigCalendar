@@ -1,10 +1,16 @@
 package com.mss.thebigcalendar
 
+import androidx.compose.ui.graphics.Color
 import com.google.gson.Gson
 import com.mss.thebigcalendar.data.model.Activity
 import com.mss.thebigcalendar.data.model.ActivityType
 import com.mss.thebigcalendar.data.model.GeminiAction
 import com.mss.thebigcalendar.data.model.GeminiCommandResult
+import com.mss.thebigcalendar.data.model.JsonCalendar
+import com.mss.thebigcalendar.data.model.JsonSchedule
+import com.mss.thebigcalendar.data.model.belongsToJsonCalendar
+import com.mss.thebigcalendar.data.model.toActivity
+import com.mss.thebigcalendar.data.service.BackupService
 import com.mss.thebigcalendar.service.RecurrenceIdParser
 import com.mss.thebigcalendar.service.RecurrenceService
 import org.junit.Assert.assertEquals
@@ -312,5 +318,73 @@ class ExampleUnitTest {
             listOf("2025-02-28", "2026-02-28", "2027-02-28", "2028-02-29"),
             instances.map { it.date }
         )
+    }
+
+    @Test
+    fun testMergeSyncState_KeepsImportedJsonCalendarsLocalOnly() {
+        val localCustom = testActivity(
+            id = "custom_1",
+            title = "Dentist",
+            date = "2026-12-10"
+        )
+        val localJson = JsonSchedule(
+            name = "Military Holiday",
+            date = "04-10",
+            summary = "Test summary"
+        ).toActivity(2026, "Military Holidays", Color(0xFF2E7D32))
+
+        val remoteCustom = testActivity(
+            id = "launcher_1",
+            title = "Launcher Task",
+            date = "2026-12-11"
+        )
+
+        val result = BackupService.mergeSyncState(
+            localActivities = listOf(localCustom, localJson),
+            localCompleted = emptyList(),
+            localDeleted = emptyList(),
+            remoteActivities = listOf(remoteCustom),
+            remoteCompleted = emptyList(),
+            remoteDeletedIds = setOf(localJson.id),
+            remoteDeletedTimestamps = mapOf(localJson.id to System.currentTimeMillis())
+        )
+
+        assertFalse(result.mergedCustomActive.any { it.id == localJson.id })
+        assertEquals(setOf("custom_1", "launcher_1"), result.mergedCustomActive.map { it.id }.toSet())
+        assertTrue(result.finalActive.any { it.id == localJson.id })
+        assertEquals(setOf("custom_1", "launcher_1", localJson.id), result.finalActive.map { it.id }.toSet())
+    }
+
+    @Test
+    fun testJsonSchedule_LeapDayAndCalendarMatching() {
+        val militaryColor = Color(0xFF2E7D32)
+        val leapItem = JsonSchedule(name = "Leap Feast", date = "02-29")
+            .toActivity(2026, "Saints", militaryColor)
+        assertEquals("2024-02-29", leapItem.date)
+        assertEquals("JSON_IMPORTED_Saints", leapItem.location)
+
+        val saintsCalendar = JsonCalendar(
+            id = "PREDEFINED_SAINTS",
+            title = "Saints",
+            color = militaryColor,
+            fileName = "saints.json",
+            importDate = 1L,
+            isVisible = true
+        )
+        val sameColorOtherCalendar = JsonCalendar(
+            id = "PREDEFINED_MILITARY_HOLIDAYS",
+            title = "Military Holidays",
+            color = militaryColor,
+            fileName = "military.json",
+            importDate = 1L,
+            isVisible = true
+        )
+        val allCalendars = listOf(saintsCalendar, sameColorOtherCalendar)
+
+        assertTrue(belongsToJsonCalendar(leapItem, saintsCalendar, allCalendars))
+        assertFalse(belongsToJsonCalendar(leapItem, sameColorOtherCalendar, allCalendars))
+
+        val legacyUntaggedItem = leapItem.copy(location = "JSON_IMPORTED_")
+        assertTrue(belongsToJsonCalendar(legacyUntaggedItem, saintsCalendar, allCalendars))
     }
 }
