@@ -8,6 +8,7 @@ import com.google.api.services.drive.model.File as DriveFile
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.Insights
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.ui.text.style.TextOverflow
@@ -813,11 +814,13 @@ fun CrashlyticsConsentDialog(
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Ícone/Emoji
-                Text(
-                    text = "📊",
-                    fontSize = 48.sp,
-                    modifier = Modifier.padding(bottom = 16.dp)
+                Icon(
+                    imageVector = Icons.Default.Insights,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .padding(bottom = 16.dp)
+                        .size(48.dp)
                 )
                 
                 // Título

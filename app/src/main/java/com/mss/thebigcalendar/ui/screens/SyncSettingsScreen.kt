@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -42,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount
 import com.mss.thebigcalendar.R
@@ -67,9 +69,16 @@ fun SyncSettingsScreen(
     showDecryptionDialog: Boolean = false,
     decryptionErrorMessage: String? = null,
     onConfirmDecryption: (String) -> Unit = {},
-    onDismissDecryption: () -> Unit = {}
+    onDismissDecryption: () -> Unit = {},
+    isLauncherInstalled: Boolean = false,
+    isLauncherSyncEnabled: Boolean = true,
+    onLauncherSyncToggle: (Boolean) -> Unit = {},
+    syncLauncherToGoogle: Boolean = false,
+    onSyncLauncherToGoogleToggle: (Boolean) -> Unit = {},
+    isSyncingLauncher: Boolean = false,
+    onSyncLauncherNow: () -> Unit = {}
 ) {
-    Log.d("SyncSettingsScreen", "📱 SyncSettingsScreen iniciada")
+    Log.d("SyncSettingsScreen", "SyncSettingsScreen opened")
 
     var showPasswordDialog by remember { mutableStateOf(false) }
     var showDisableConfirmDialog by remember { mutableStateOf(false) }
@@ -238,7 +247,153 @@ fun SyncSettingsScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Viagara Launcher sync settings section
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+            ) {
+                Text(
+                    text = stringResource(id = R.string.viagara_launcher_section_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = stringResource(
+                        id = if (isLauncherInstalled) R.string.launcher_status_installed
+                        else R.string.launcher_status_not_installed
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isLauncherInstalled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onLauncherSyncToggle(!isLauncherSyncEnabled) }
+                    .padding(vertical = 8.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(id = R.string.launcher_sync_enable_title),
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Text(
+                        text = stringResource(id = R.string.launcher_sync_enable_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = isLauncherSyncEnabled,
+                    onCheckedChange = onLauncherSyncToggle
+                )
+            }
+
+            val canConfigureLauncherToGoogle = isLauncherSyncEnabled && googleAccount != null
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (canConfigureLauncherToGoogle) {
+                            Modifier.clickable { onSyncLauncherToGoogleToggle(!syncLauncherToGoogle) }
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(vertical = 8.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(id = R.string.launcher_sync_google_title),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = if (canConfigureLauncherToGoogle) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                        }
+                    )
+                    Text(
+                        text = stringResource(
+                            id = if (googleAccount == null) {
+                                R.string.launcher_sync_google_requires_account
+                            } else {
+                                R.string.launcher_sync_google_desc
+                            }
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = syncLauncherToGoogle,
+                    onCheckedChange = onSyncLauncherToGoogleToggle,
+                    enabled = canConfigureLauncherToGoogle
+                )
+            }
+
+            if (isLauncherInstalled && isLauncherSyncEnabled) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp)
+                ) {
+                    Text(
+                        text = stringResource(id = R.string.launcher_sync_manual_label),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Button(
+                        onClick = onSyncLauncherNow,
+                        enabled = !isSyncingLauncher
+                    ) {
+                        if (isSyncingLauncher) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(id = R.string.syncing),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Sync,
+                                contentDescription = stringResource(id = R.string.sync_content_description),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(id = R.string.sync_now),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
 
             // Seção de Dispositivos Sincronizados
             Text(
@@ -344,7 +499,7 @@ fun SyncSettingsScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Info,
-                                contentDescription = "Mais informações sobre criptografia de dados",
+                                contentDescription = stringResource(id = R.string.more_info_encryption),
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -591,6 +746,7 @@ fun SyncSettingsScreen(
             if (showDecryptionDialog) {
                 var decryptionPassword by remember { mutableStateOf("") }
                 var decryptionError by remember { mutableStateOf<String?>(null) }
+                val emptyPasswordErrorMsg = stringResource(id = R.string.encryption_password_empty)
                 
                 androidx.compose.material3.AlertDialog(
                     onDismissRequest = onDismissDecryption,
@@ -629,7 +785,7 @@ fun SyncSettingsScreen(
                         androidx.compose.material3.TextButton(
                             onClick = {
                                 if (decryptionPassword.isEmpty()) {
-                                    decryptionError = "A senha não pode ser vazia!"
+                                    decryptionError = emptyPasswordErrorMsg
                                 } else {
                                     onConfirmDecryption(decryptionPassword)
                                 }

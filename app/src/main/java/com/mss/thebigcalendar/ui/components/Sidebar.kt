@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.material.icons.Icons
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Note
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -36,9 +38,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,9 +57,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mss.thebigcalendar.R
 import com.mss.thebigcalendar.data.model.ViewMode
+import com.mss.thebigcalendar.update.BigCalendarUpdateManager
 
 
 private val filterItems = listOf(
@@ -78,10 +84,12 @@ fun Sidebar(
     onPrintCalendar: () -> Unit,
     onRequestClose: () -> Unit,
     onDeleteJsonCalendar: (com.mss.thebigcalendar.data.model.JsonCalendar) -> Unit,
-    onToggleSidebarFilterVisibility: (String) -> Unit
+    onToggleSidebarFilterVisibility: (String) -> Unit,
+    onOpenUpdateDialog: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val quoteOfTheDay = rememberQuoteOfTheDay(context)
+    val updateInfo by BigCalendarUpdateManager.updateInfo.collectAsState()
     
     // Obter o primeiro nome do usuário do Google Sign-In
     val userName = uiState.googleSignInAccount?.displayName?.let { fullName ->
@@ -318,6 +326,46 @@ fun Sidebar(
                 selected = false,
                 onClick = { onPrintCalendar() }
             )
+
+            // Minimalist internal update indicator shown only when a new release is available
+            val availableUpdate = updateInfo
+            if (availableUpdate?.hasUpdate == true) {
+                NavigationDrawerItem(
+                    label = {
+                        Text(
+                            text = stringResource(id = R.string.update_available),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Outlined.SystemUpdate,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    badge = {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = "v${availableUpdate.latestVersion}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    },
+                    selected = false,
+                    onClick = {
+                        onRequestClose()
+                        onOpenUpdateDialog()
+                    }
+                )
+            }
             }
             
             // Scrollbar customizada seguindo Material Design

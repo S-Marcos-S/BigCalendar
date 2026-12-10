@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
@@ -30,6 +31,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -60,6 +62,8 @@ import com.mss.thebigcalendar.ui.viewmodel.CalendarViewModel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.mss.thebigcalendar.ui.components.OnboardingOverlay
+import com.mss.thebigcalendar.ui.components.UpdateChangelogDialog
+import com.mss.thebigcalendar.update.BigCalendarUpdateManager
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.foundation.background
 import androidx.compose.material3.MaterialTheme
@@ -210,6 +214,7 @@ class MainActivity : ComponentActivity() {
                     state.isCompletedTasksScreenOpen -> viewModel.closeCompletedTasksScreen()
             state.isPrintCalendarScreenOpen -> viewModel.closePrintCalendarScreen()
                     state.isJsonConfigScreenOpen -> viewModel.closeJsonConfigScreen()
+                    state.showUpdateDialog -> viewModel.dismissUpdateDialog()
                     else -> finish()
                 }
             }
@@ -392,6 +397,9 @@ class MainActivity : ComponentActivity() {
                                 onDeleteCompletedActivity = { activityId ->
                                     viewModel.deleteCompletedActivity(activityId)
                                 },
+                                onRevertCompletedActivity = { activityId ->
+                                    viewModel.revertCompletedActivity(activityId)
+                                },
                                 unfixHeadersOnScroll = uiState.unfixHeadersOnScroll
                             )
                         }
@@ -473,7 +481,31 @@ class MainActivity : ComponentActivity() {
                                 onOpenCalendarVisualization = { viewModel.openCalendarVisualizationSettings() },
                                 onOpenSyncSettings = { viewModel.openSyncSettings() },
                                 onOpenBackupSettings = { viewModel.onBackupIconClick() },
-                                unfixHeadersOnScroll = uiState.unfixHeadersOnScroll
+                                unfixHeadersOnScroll = uiState.unfixHeadersOnScroll,
+                                isBetaTester = uiState.isBetaTester,
+                                onBetaTesterToggle = { enabled -> viewModel.setBetaTester(enabled) },
+                                onCheckForUpdatesClick = {
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        getString(R.string.update_checking),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    viewModel.checkForAppUpdates(force = true) { info ->
+                                        when {
+                                            info == null -> Toast.makeText(
+                                                this@MainActivity,
+                                                getString(R.string.update_check_failed),
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                            info.hasUpdate -> viewModel.openUpdateDialog()
+                                            else -> Toast.makeText(
+                                                this@MainActivity,
+                                                getString(R.string.update_up_to_date),
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                }
                             )
                         }
                         uiState.isCalendarVisualizationSettingsOpen -> {
@@ -509,7 +541,14 @@ class MainActivity : ComponentActivity() {
                                 showDecryptionDialog = uiState.showDecryptionDialog,
                                 decryptionErrorMessage = uiState.decryptionErrorMessage,
                                 onConfirmDecryption = { password -> viewModel.syncActivitiesWithCloud(password) },
-                                onDismissDecryption = { viewModel.dismissDecryptionDialog() }
+                                onDismissDecryption = { viewModel.dismissDecryptionDialog() },
+                                isLauncherInstalled = uiState.isLauncherInstalled,
+                                isLauncherSyncEnabled = uiState.isLauncherSyncEnabled,
+                                onLauncherSyncToggle = { viewModel.setLauncherSyncEnabled(it) },
+                                syncLauncherToGoogle = uiState.syncLauncherToGoogle,
+                                onSyncLauncherToGoogleToggle = { viewModel.setSyncLauncherToGoogle(it) },
+                                isSyncingLauncher = uiState.isSyncingLauncher,
+                                onSyncLauncherNow = { viewModel.onSyncLauncherNow() }
                             )
                         }
                         uiState.isBackupScreenOpen -> {
@@ -556,6 +595,27 @@ class MainActivity : ComponentActivity() {
                                 }
                             )
                         } else {
+                        }
+
+                        val currentUpdateInfo by BigCalendarUpdateManager.updateInfo.collectAsState()
+                        val currentDownloadState by BigCalendarUpdateManager.downloadState.collectAsState()
+                        val updateCoroutineScope = rememberCoroutineScope()
+                        val activeUpdateInfo = currentUpdateInfo
+                        if (uiState.showUpdateDialog && activeUpdateInfo != null && activeUpdateInfo.hasUpdate) {
+                            UpdateChangelogDialog(
+                                updateInfo = activeUpdateInfo,
+                                downloadState = currentDownloadState,
+                                onUpdateClick = {
+                                    updateCoroutineScope.launch {
+                                        BigCalendarUpdateManager.downloadUpdate(
+                                            context = this@MainActivity,
+                                            downloadUrl = activeUpdateInfo.downloadUrl,
+                                            versionName = activeUpdateInfo.latestVersion
+                                        )
+                                    }
+                                },
+                                onDismiss = { viewModel.dismissUpdateDialog() }
+                            )
                         }
                         }
                     }
@@ -607,7 +667,9 @@ class MainActivity : ComponentActivity() {
         // ✅ Verificar e executar rollover caso o app estivesse em segundo plano durante a virada do dia
         if (::viewModel.isInitialized) {
             viewModel.checkAndPerformRollover()
+            viewModel.refreshLauncherStatus()
             viewModel.syncWithLauncher()
+            viewModel.checkForAppUpdates(force = false)
         }
     }
     

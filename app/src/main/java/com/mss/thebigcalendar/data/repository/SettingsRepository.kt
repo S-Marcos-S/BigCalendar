@@ -6,8 +6,10 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.mss.thebigcalendar.crypto.SecretStorage
 import com.mss.thebigcalendar.data.model.CalendarFilterOptions
 import com.mss.thebigcalendar.data.model.Theme
 import com.mss.thebigcalendar.data.model.AppIconMode
@@ -72,6 +74,10 @@ class SettingsRepository(private val context: Context) {
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         val GEMINI_VOICE_FEEDBACK = booleanPreferencesKey("gemini_voice_feedback")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
+        val IS_BETA_TESTER = booleanPreferencesKey("is_beta_tester")
+        val IS_LAUNCHER_SYNC_ENABLED = booleanPreferencesKey("is_launcher_sync_enabled")
+        val SYNC_LAUNCHER_TO_GOOGLE = booleanPreferencesKey("sync_launcher_to_google")
+        val PENDING_LAUNCHER_GOOGLE_SYNC_IDS = stringSetPreferencesKey("pending_launcher_google_sync_ids")
     }
 
     val isEncryptionEnabled: Flow<Boolean> = context.dataStore.data
@@ -81,13 +87,34 @@ class SettingsRepository(private val context: Context) {
 
     val encryptionPassword: Flow<String> = context.dataStore.data
         .map { preferences ->
-            preferences[PreferencesKeys.ENCRYPTION_PASSWORD] ?: ""
+            val raw = preferences[PreferencesKeys.ENCRYPTION_PASSWORD] ?: ""
+            SecretStorage.decrypt(raw)
         }
 
     suspend fun saveEncryptionSettings(enabled: Boolean, password: String) {
         context.dataStore.edit { preferences ->
             preferences[PreferencesKeys.IS_ENCRYPTION_ENABLED] = enabled
-            preferences[PreferencesKeys.ENCRYPTION_PASSWORD] = password
+            preferences[PreferencesKeys.ENCRYPTION_PASSWORD] = if (password.isEmpty()) {
+                ""
+            } else {
+                SecretStorage.encrypt(password)
+            }
+        }
+    }
+
+    /**
+     * Migrates any legacy plaintext secrets in DataStore to AndroidKeyStore-backed encryption.
+     */
+    suspend fun migrateLegacySecretsIfNeeded() {
+        context.dataStore.edit { preferences ->
+            val storedPassword = preferences[PreferencesKeys.ENCRYPTION_PASSWORD]
+            if (!storedPassword.isNullOrEmpty() && !SecretStorage.isEncryptedValue(storedPassword)) {
+                preferences[PreferencesKeys.ENCRYPTION_PASSWORD] = SecretStorage.encrypt(storedPassword)
+            }
+            val storedApiKey = preferences[PreferencesKeys.GEMINI_API_KEY]
+            if (!storedApiKey.isNullOrEmpty() && !SecretStorage.isEncryptedValue(storedApiKey)) {
+                preferences[PreferencesKeys.GEMINI_API_KEY] = SecretStorage.encrypt(storedApiKey.trim())
+            }
         }
     }
 
@@ -396,12 +423,18 @@ class SettingsRepository(private val context: Context) {
 
         val geminiApiKey: Flow<String> = context.dataStore.data
             .map { preferences ->
-                preferences[PreferencesKeys.GEMINI_API_KEY] ?: ""
+                val raw = preferences[PreferencesKeys.GEMINI_API_KEY] ?: ""
+                SecretStorage.decrypt(raw)
             }
 
         suspend fun saveGeminiApiKey(apiKey: String) {
+            val trimmed = apiKey.trim()
             context.dataStore.edit { preferences ->
-                preferences[PreferencesKeys.GEMINI_API_KEY] = apiKey.trim()
+                preferences[PreferencesKeys.GEMINI_API_KEY] = if (trimmed.isEmpty()) {
+                    ""
+                } else {
+                    SecretStorage.encrypt(trimmed)
+                }
             }
         }
 
@@ -424,6 +457,60 @@ class SettingsRepository(private val context: Context) {
         suspend fun saveGeminiModel(model: String) {
             context.dataStore.edit { preferences ->
                 preferences[PreferencesKeys.GEMINI_MODEL] = model.trim()
+            }
+        }
+
+        val isBetaTester: Flow<Boolean> = context.dataStore.data
+            .map { preferences ->
+                preferences[PreferencesKeys.IS_BETA_TESTER] ?: com.mss.thebigcalendar.BuildConfig.IS_BETA_BUILD
+            }
+
+        suspend fun setBetaTester(enabled: Boolean) {
+            context.dataStore.edit { preferences ->
+                preferences[PreferencesKeys.IS_BETA_TESTER] = enabled
+            }
+        }
+
+        val isLauncherSyncEnabled: Flow<Boolean> = context.dataStore.data
+            .map { preferences ->
+                preferences[PreferencesKeys.IS_LAUNCHER_SYNC_ENABLED] ?: true
+            }
+
+        suspend fun setLauncherSyncEnabled(enabled: Boolean) {
+            context.dataStore.edit { preferences ->
+                preferences[PreferencesKeys.IS_LAUNCHER_SYNC_ENABLED] = enabled
+            }
+        }
+
+        val syncLauncherToGoogle: Flow<Boolean> = context.dataStore.data
+            .map { preferences ->
+                preferences[PreferencesKeys.SYNC_LAUNCHER_TO_GOOGLE] ?: false
+            }
+
+        suspend fun setSyncLauncherToGoogle(enabled: Boolean) {
+            context.dataStore.edit { preferences ->
+                preferences[PreferencesKeys.SYNC_LAUNCHER_TO_GOOGLE] = enabled
+            }
+        }
+
+        val pendingLauncherGoogleSyncIds: Flow<Set<String>> = context.dataStore.data
+            .map { preferences ->
+                preferences[PreferencesKeys.PENDING_LAUNCHER_GOOGLE_SYNC_IDS] ?: emptySet()
+            }
+
+        suspend fun addPendingLauncherGoogleSyncIds(ids: Set<String>) {
+            if (ids.isEmpty()) return
+            context.dataStore.edit { preferences ->
+                val current = preferences[PreferencesKeys.PENDING_LAUNCHER_GOOGLE_SYNC_IDS] ?: emptySet()
+                preferences[PreferencesKeys.PENDING_LAUNCHER_GOOGLE_SYNC_IDS] = current + ids
+            }
+        }
+
+        suspend fun removePendingLauncherGoogleSyncIds(ids: Set<String>) {
+            if (ids.isEmpty()) return
+            context.dataStore.edit { preferences ->
+                val current = preferences[PreferencesKeys.PENDING_LAUNCHER_GOOGLE_SYNC_IDS] ?: emptySet()
+                preferences[PreferencesKeys.PENDING_LAUNCHER_GOOGLE_SYNC_IDS] = current - ids
             }
         }
     }

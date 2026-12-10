@@ -129,11 +129,14 @@ class GeminiVoiceTriggerActivity : ComponentActivity() {
         val settingsRepository = SettingsRepository(applicationContext)
         lifecycleScope.launch {
             val apiKey = settingsRepository.geminiApiKey.first()
+            if (apiKey.isBlank()) {
+                finish()
+                return@launch
+            }
             val model = settingsRepository.geminiModel.first()
 
             val workData = Data.Builder()
                 .putString(GeminiSchedulerWorker.KEY_PROMPT, prompt)
-                .putString(GeminiSchedulerWorker.KEY_API_KEY, apiKey)
                 .putString(GeminiSchedulerWorker.KEY_MODEL, model)
                 .build()
 

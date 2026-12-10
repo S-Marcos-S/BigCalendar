@@ -913,8 +913,8 @@
     <string name="synced_devices_title">Synced Devices</string>
     <string name="about_data_encryption_title">About Data Encryption</string>
     <string name="about_data_encryption_desc">Data encryption protects your events and tasks against unauthorized access.\n\n• Zero-Knowledge Privacy: Your data is encrypted directly on your device before being sent to the cloud. Only you, with your password, can decrypt it.\n\n• High-Security Algorithm: We use AES-256 with keys derived from your password using PBKDF2. Neither Google nor app developers can access your data.\n\n• Backup Protection: Local backup files stored on your device are also protected against reading by other apps.</string>
-    <string name="about_crash_reports_title">About Error Reports</string>
-    <string name="about_crash_reports_desc">Error reports help us identify and fix app crashes quickly and automatically.\n\n• Complete Anonymity: We do not collect personally identifiable information such as name, email, tasks, or events. Only system diagnostic data is sent.\n\n• Technical Details: Hardware details (device model, Android version) and crash stack traces are sent.\n\n• Continuous Improvement: This data helps us fix bugs and stability issues before they affect others.</string>
+    <string name="about_crash_reports_title">About Error and Usage Reports</string>
+    <string name="about_crash_reports_desc">Opt-in diagnostics use open-source tools (Aptabase and GlitchTip/Sentry) to identify crashes and count active sessions anonymously.\n\n• Complete Anonymity: We do not collect personally identifiable information such as name, email, tasks, or events.\n\n• Technical Details: When enabled, only anonymous session counts, device model, Android version, and crash stack traces are sent.\n\n• Full Control: Disabled by default; you can turn it on or off at any time.</string>
     <string name="got_it">Got it</string>
     <string name="more_info_crash_reports">More information about error reports</string>
     <string name="unknown_error">Unknown error</string>
@@ -976,4 +976,54 @@
     <string name="gemini_speech_not_supported">Voice recognition not supported on this device. Use typing.</string>
     <string name="gemini_tile_label">Gemini</string>
     <string name="gemini_tile_subtitle">Calendar Assistant</string>
+
+    <!-- App Internal Update -->
+    <string name="update_available">Update available</string>
+    <string name="update_new_version_format">Version %1$s</string>
+    <string name="update_beta_tag">Beta</string>
+    <string name="update_whats_new">What\'s new</string>
+    <string name="update_no_changelog">General improvements and stability fixes.</string>
+    <string name="update_now">Update</string>
+    <string name="update_install_now">Install</string>
+    <string name="update_downloading">Downloading...</string>
+    <string name="update_downloading_percent">Downloading (%1$d%%)...</string>
+    <string name="update_installing">Opening installer...</string>
+    <string name="update_later">Later</string>
+    <string name="update_checking">Checking for updates...</string>
+    <string name="update_up_to_date">You are already on the latest version</string>
+    <string name="update_check_failed">Could not check for updates</string>
+    <string name="update_download_failed">Download failed (%1$s)</string>
+    <string name="update_network_error">Connection error while downloading update</string>
+    <string name="update_permission_required">Allow installing unknown apps in settings to continue</string>
+    <string name="beta_tester">Beta tester</string>
+    <string name="beta_tester_desc">Receive beta test builds before stable release</string>
+    <string name="app_version_section">Application updates</string>
+    <string name="app_current_version_format">Current version: %1$s</string>
+    <string name="revert_completion">Undo completion</string>
+
+    <!-- Google Sync & Encryption -->
+    <string name="more_info_encryption">More information about data encryption</string>
+    <string name="sync_step_quick">Syncing current month…</string>
+    <string name="sync_step_processing">Processing events…</string>
+    <string name="sync_step_saving">Saving events…</string>
+    <string name="sync_step_quick_done">Quick sync completed</string>
+    <string name="sync_step_background">Syncing remaining year…</string>
+    <string name="sync_step_processing_remaining">Processing remaining events…</string>
+    <string name="sync_step_saving_remaining">Saving remaining events…</string>
+    <string name="sync_step_completed">Sync completed</string>
+    <string name="untitled_event">Untitled</string>
+    <string name="cloud_sync_encrypted_password_required">Cloud sync data is encrypted, but no password is configured locally.</string>
+    <string name="cloud_sync_decryption_failed">Incorrect password while decrypting cloud sync data.</string>
+
+    <!-- Viagara Launcher Sync -->
+    <string name="viagara_launcher_section_title">Viagara Launcher</string>
+    <string name="launcher_status_installed">Installed</string>
+    <string name="launcher_status_not_installed">Not installed</string>
+    <string name="launcher_sync_enable_title">Sync with launcher</string>
+    <string name="launcher_sync_enable_desc">Share events and tasks locally with Viagara Launcher.</string>
+    <string name="launcher_sync_google_title">Sync to Google Calendar</string>
+    <string name="launcher_sync_google_desc">Sync new items brought from the launcher to Google Calendar.</string>
+    <string name="launcher_sync_google_requires_account">Connect a Google account to sync launcher items.</string>
+    <string name="launcher_sync_manual_label">Local sync</string>
+    <string name="launcher_sync_disabled_error">Viagara Launcher sync is disabled in settings.</string>
 </resources>

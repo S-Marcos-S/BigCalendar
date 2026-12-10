@@ -135,6 +135,7 @@ fun CommonCalendarScreen(viewModel: DesktopCalendarViewModel) {
                 ActivityType.TASK -> filters.showTasks
                 ActivityType.NOTE -> filters.showNotes
                 ActivityType.BIRTHDAY -> filters.showBirthdays
+                ActivityType.COMMEMORATIVE -> filters.showHolidays
             }
             val matchesQuery = if (uiState.searchQuery.isNotBlank()) {
                 act.title.contains(uiState.searchQuery, ignoreCase = true) ||
@@ -1510,7 +1511,9 @@ fun CommonCalendarScreen(viewModel: DesktopCalendarViewModel) {
         isSyncing = uiState.isSyncing,
         onManualSync = { viewModel.syncActivitiesWithCloud() },
         isEncryptionEnabled = uiState.isEncryptionEnabled,
-        onEncryptionToggle = { enabled, password -> viewModel.setEncryptionSettings(enabled, password) }
+        onEncryptionToggle = { enabled, password -> viewModel.setEncryptionSettings(enabled, password) },
+        showMoonPhases = uiState.showMoonPhases,
+        onShowMoonPhasesChange = { viewModel.setShowMoonPhases(it) }
     )
 
     if (uiState.showDuplicateDialog) {

@@ -84,26 +84,22 @@ class NotificationReceiver : BroadcastReceiver() {
                 val repository = ActivityRepository(context)
                 val activities = repository.activities.first()
 
-                // Extrair ID base
-                val baseId = if (activityId != null && activityId.contains("_")) {
-                    activityId.split("_")[0]
-                } else {
-                    activityId ?: ""
-                }
+                val parsedInstance = activityId?.let { RecurrenceIdParser.parse(it) }
+                val baseId = parsedInstance?.baseId ?: (activityId ?: "")
 
-                // Verificar se a atividade base existe no repositório
+                // Verify base activity still exists in repository
                 val baseActivity = activities.find { it.id == baseId }
                 if (baseActivity == null) {
-                    Log.d(TAG, "🔔 Atividade $activityId não existe no repositório (foi deletada) - cancelando notificação sem exibir")
+                    Log.d(TAG, "Activity $activityId no longer exists; cancelling notification")
                     val notificationService = NotificationService(context)
                     notificationService.cancelNotification(activityId ?: "")
                     return@launch
                 }
 
-                // Verificar se as notificações estão ativadas para esta atividade
                 if (!baseActivity.notificationSettings.isEnabled ||
-                    baseActivity.notificationSettings.notificationType == com.mss.thebigcalendar.data.model.NotificationType.NONE) {
-                    Log.d(TAG, "🔔 Notificações desativadas para atividade ${baseActivity.title} - cancelando sem exibir")
+                    baseActivity.notificationSettings.notificationType == com.mss.thebigcalendar.data.model.NotificationType.NONE
+                ) {
+                    Log.d(TAG, "Notifications disabled for ${baseActivity.title}; cancelling")
                     val notificationService = NotificationService(context)
                     notificationService.cancelNotification(activityId ?: "")
                     return@launch
@@ -112,12 +108,7 @@ class NotificationReceiver : BroadcastReceiver() {
                 val recurrenceService = RecurrenceService()
                 val isRecurring = recurrenceService.isRecurring(baseActivity)
 
-                // Extrair a data para a qual este alarme foi disparado
-                val alarmDate = if (activityId != null && activityId.contains("_")) {
-                    activityId.split("_").getOrNull(1) ?: activityDate ?: ""
-                } else {
-                    activityDate ?: baseActivity.date
-                }
+                val alarmDate = parsedInstance?.date ?: activityDate ?: baseActivity.date
 
                 if (!isRecurring) {
                     // Para atividades NÃO RECORRENTES:
@@ -227,57 +218,28 @@ class NotificationReceiver : BroadcastReceiver() {
                 // Usar first() em vez de collect() para obter apenas o primeiro valor
                 val activities = repository.activities.first()
                 
-                // ✅ Verificar PRIMEIRO se a atividade ainda existe
-                val activityExists = activities.any { 
-                    it.id == activityId || 
-                    (activityId?.contains("_") == true && it.id == activityId.split("_")[0])
+                val parsedInstance = activityId?.let { RecurrenceIdParser.parse(it) }
+                val activityExists = activities.any {
+                    it.id == activityId || (parsedInstance != null && it.id == parsedInstance.baseId)
                 }
-                
+
                 if (!activityExists) {
-                    Log.d(TAG, "🔔 Atividade $activityId foi deletada - cancelando adiamento")
+                    Log.d(TAG, "Activity $activityId deleted; cancelling snooze")
                     return@launch
                 }
-                
-                // Verificar se é uma instância recorrente (ID contém data e horário)
-                val isRecurringInstance = activityId?.contains("_") == true && activityId.split("_").size >= 2
-                
+
+                val isRecurringInstance = parsedInstance != null
+
                 val activity: com.mss.thebigcalendar.data.model.Activity? = if (isRecurringInstance) {
-                    // Para instâncias recorrentes, buscar pela atividade base
-                    val parts = activityId?.split("_")
-                    val baseId = parts?.getOrNull(0) ?: ""
+                    val baseId = parsedInstance!!.baseId
                     val baseActivity = activities.find { it.id == baseId }
-                    
-                    Log.d(TAG, "🔍 Verificando se é instância recorrente - Base ID: $baseId")
-                    Log.d(TAG, "🔍 Atividade base encontrada: ${baseActivity != null}")
-                    Log.d(TAG, "🔍 Atividade base é recorrente: ${baseActivity?.recurrenceRule?.isNotEmpty() == true}")
-                    
-                    // Se encontrou a atividade base e ela é recorrente, é realmente uma instância
+
                     if (baseActivity != null && baseActivity.recurrenceRule?.isNotEmpty() == true) {
-                        Log.d(TAG, "🔍 Confirmado: É instância recorrente de atividade base")
                         baseActivity
                     } else {
-                        // Se a atividade base não é recorrente, tratar como atividade única
-                        Log.d(TAG, "🔍 Não é instância recorrente, buscando como atividade única")
-                        val foundActivity = activities.find { it.id == activityId }
-                        if (foundActivity != null) {
-                            Log.d(TAG, "🔍 Atividade encontrada pelo ID completo")
-                            foundActivity
-                        } else {
-                            // Se não encontrou pelo ID completo, tentar buscar pela atividade base
-                            Log.d(TAG, "🔍 Atividade não encontrada pelo ID completo, tentando buscar pela base")
-                            val baseActivity = activities.find { it.id == baseId }
-                            if (baseActivity != null) {
-                                Log.d(TAG, "🔍 Atividade base encontrada, usando ela para adiamento")
-                                baseActivity
-                            } else {
-                                Log.d(TAG, "🔍 Atividade base também não encontrada")
-                                null
-                            }
-                        }
+                        activities.find { it.id == activityId } ?: baseActivity
                     }
                 } else {
-                    // Para atividades únicas, buscar pelo ID completo
-                    Log.d(TAG, "🔍 Buscando como atividade única (ID sem underscore)")
                     activities.find { it.id == activityId }
                 }
                 
@@ -299,24 +261,11 @@ class NotificationReceiver : BroadcastReceiver() {
                     if (activity.recurrenceRule?.isNotEmpty() == true) {
                         // Para atividades recorrentes, criar instância específica adiada e salvar no repositório
                         
-                        // Extrair informações da instância original para excluí-la
-                        val originalInstanceDate = if (isRecurringInstance && activityId != null) {
-                            val parts = activityId.split("_")
-                            parts.getOrNull(1) ?: activity.date
-                        } else {
-                            activity.date
-                        }
-                        
-                        val originalInstanceTime = if (isRecurringInstance && activityId != null && activity.recurrenceRule?.startsWith("FREQ=HOURLY") == true) {
-                            val parts = activityId.split("_")
-                            val timePart = parts.getOrNull(2)
-                            if (timePart != null) {
-                                try {
-                                    java.time.LocalTime.parse(timePart)
-                                } catch (e: Exception) {
-                                    activity.startTime
-                                }
-                            } else {
+                        val originalInstanceDate = parsedInstance?.date ?: activity.date
+                        val originalInstanceTime = if (parsedInstance?.time != null && activity.recurrenceRule?.removePrefix("RRULE:")?.startsWith("FREQ=HOURLY", ignoreCase = true) == true) {
+                            try {
+                                LocalTime.parse(parsedInstance.time)
+                            } catch (_: Exception) {
                                 activity.startTime
                             }
                         } else {
@@ -472,187 +421,109 @@ class NotificationReceiver : BroadcastReceiver() {
                     val completedRepository = com.mss.thebigcalendar.data.repository.CompletedActivityRepository(context)
                     val recurrenceService = com.mss.thebigcalendar.service.RecurrenceService()
                     
-                    // Verificar se é uma instância recorrente (ID contém data)
-                    val isRecurringInstance = activityId.contains("_") && activityId.split("_").size >= 2
-                    
-                    if (isRecurringInstance) {
-                        // Tratar instância recorrente específica
-                        val parts = activityId.split("_")
-                        val baseId = parts.getOrNull(0) ?: ""
-                        val instanceDate = parts.getOrNull(1) ?: ""
-                        
-                        Log.d(TAG, "🔄 Processando instância recorrente via notificação - Base ID: $baseId, Data: $instanceDate")
-                        
-                        // Buscar a atividade base
+                    val parsedInstance = RecurrenceIdParser.parse(activityId)
+
+                    if (parsedInstance != null) {
+                        val baseId = parsedInstance.baseId
+                        val instanceDate = parsedInstance.date
+
                         val activities = repository.activities.first()
                         val baseActivity = activities.find { it.id == baseId }
-                        
+
                         if (baseActivity != null) {
-                            
                             if (recurrenceService.isRecurring(baseActivity)) {
-                                Log.d(TAG, "🔄 Atividade é recorrente, processando instância específica")
-                                
-                                // Criar instância específica para salvar como concluída
+                                val now = System.currentTimeMillis()
                                 val instanceToComplete = baseActivity.copy(
                                     id = activityId,
                                     date = instanceDate,
                                     isCompleted = true,
-                                    showInCalendar = false
+                                    showInCalendar = false,
+                                    lastModified = now
                                 )
-                                
-                                // Salvar instância específica como concluída
+
                                 completedRepository.addCompletedActivity(instanceToComplete)
-                                
-                                // Para TODAS as instâncias, apenas adicionar à lista de exclusões (mesma lógica do CalendarViewModel)
-                                val updatedBaseActivity = if (baseActivity.recurrenceRule?.startsWith("FREQ=HOURLY") == true) {
-                                    // Extrair horário da instância atual
-                                    val instanceTime = if (activityId.contains("_")) {
-                                        val parts = activityId.split("_")
-                                        val timePart = parts.getOrNull(2) // formato: baseId_date_time
-                                        if (timePart != null) {
-                                            try {
-                                                java.time.LocalTime.parse(timePart)
-                                            } catch (e: Exception) {
-                                                baseActivity.startTime
-                                            }
-                                        } else {
-                                            baseActivity.startTime
-                                        }
-                                    } else {
-                                        baseActivity.startTime
-                                    }
-                                    
-                                    val timeString = instanceTime?.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")) ?: "00:00"
-                                    val instanceId = "${baseActivity.id}_${instanceDate}_${timeString}"
-                                    
-                                    // Para TODAS as instâncias, apenas adicionar à lista de exclusões
-                                    val updatedExcludedInstances = baseActivity.excludedInstances + instanceId
-                                    baseActivity.copy(excludedInstances = updatedExcludedInstances)
+
+                                val isHourly = baseActivity.recurrenceRule?.removePrefix("RRULE:")?.startsWith("FREQ=HOURLY", ignoreCase = true) == true
+                                val updatedBaseActivity = if (isHourly) {
+                                    val instanceTime = parsedInstance.time?.let {
+                                        try { LocalTime.parse(it) } catch (_: Exception) { baseActivity.startTime }
+                                    } ?: baseActivity.startTime
+                                    val instanceId = RecurrenceIdParser.buildInstanceId(
+                                        baseActivity.id,
+                                        instanceDate,
+                                        instanceTime ?: LocalTime.of(0, 0)
+                                    )
+                                    baseActivity.copy(
+                                        excludedInstances = (baseActivity.excludedInstances + instanceId).distinct(),
+                                        lastModified = now
+                                    )
                                 } else {
-                                    val updatedExcludedDates = baseActivity.excludedDates + instanceDate
-                                    baseActivity.copy(excludedDates = updatedExcludedDates)
+                                    baseActivity.copy(
+                                        excludedDates = (baseActivity.excludedDates + instanceDate).distinct(),
+                                        lastModified = now
+                                    )
                                 }
-                                
-                                // Atualizar a atividade base com a nova lista de exclusões
+
                                 repository.saveActivity(updatedBaseActivity)
-                                
-                                // ✅ Remover a instância específica do repositório principal se ela existir
+
                                 val specificInstance = activities.find { it.id == activityId }
                                 if (specificInstance != null) {
                                     repository.deleteActivity(activityId)
-                                    Log.d(TAG, "✅ Instância específica removida do repositório principal: $activityId")
                                 }
-
-                                Log.d(TAG, "✅ Instância recorrente marcada como concluída via notificação: ${instanceToComplete.title}")
                             } else {
-                                Log.d(TAG, "📝 Atividade não é recorrente, tratando como única")
-                                
-                                // Tratar como atividade única
                                 val completedActivity = baseActivity.copy(
                                     id = activityId,
                                     date = instanceDate,
                                     isCompleted = true,
-                                    showInCalendar = false
+                                    showInCalendar = false,
+                                    lastModified = System.currentTimeMillis()
                                 )
-                                
-                                // Salvar no repositório de atividades finalizadas
                                 completedRepository.addCompletedActivity(completedActivity)
-                                
-                                // Remover da lista principal (tanto a base quanto a instância específica)
                                 repository.deleteActivity(baseId)
                                 repository.deleteActivity(activityId)
-                                
-                                Log.d(TAG, "✅ Atividade única marcada como concluída via notificação: ${completedActivity.title}")
                             }
-                        } else {
-                            Log.w(TAG, "⚠️ Atividade base não encontrada: $baseId")
                         }
                     } else {
-                        // Tratar atividade única ou atividade base
                         val activities = repository.activities.first()
-                        
-                        Log.d(TAG, "🔍 Buscando atividade única para marcar como concluída - ID: $activityId")
-                        Log.d(TAG, "📋 Total de atividades disponíveis: ${activities.size}")
-                        Log.d(TAG, "🔍 IDs disponíveis: ${activities.map { it.id }}")
-                        
-                        // ✅ Verificar se é uma instância específica que foi criada pelo adiamento
-                        val isSnoozedInstance = activityId.contains("_") && activityId.split("_").size >= 2
-                        
-                        if (isSnoozedInstance) {
-                            // É uma instância específica criada pelo adiamento - buscar pela instância exata
-                            val instanceActivity = activities.find { it.id == activityId }
-                            
-                            if (instanceActivity != null) {
-                                Log.d(TAG, "✅ Marcando instância específica adiada como concluída: ${instanceActivity.title}")
-                                
-                                // Marcar instância específica como concluída
-                                val completedInstance = instanceActivity.copy(
-                                    isCompleted = true,
-                                    showInCalendar = false
-                                )
-                                
-                                // Salvar no repositório de atividades finalizadas
-                                completedRepository.addCompletedActivity(completedInstance)
-                                
-                                // Remover a instância específica do repositório principal
-                                repository.deleteActivity(activityId)
-                                
-                                Log.d(TAG, "✅ Instância específica adiada marcada como concluída e removida: ${completedInstance.title}")
-                            } else {
-                                Log.w(TAG, "⚠️ Instância específica não encontrada: $activityId")
-                            }
-                        } else {
-                            // É uma atividade base - buscar normalmente
-                            val activity = activities.find { it.id == activityId }
-                            
-                            if (activity != null) {
-                                // Verificar se é uma atividade recorrente
-                                if (recurrenceService.isRecurring(activity)) {
-                                    // Para atividades recorrentes (primeira instância), sempre tratar como instância específica
-                                    val activityDate = activity.date
-                                    
-                                    Log.d(TAG, "🔄 Processando primeira instância recorrente via notificação - ID: $activityId, Data: $activityDate")
-                                    
-                                    // Criar instância específica para salvar como concluída
-                                    val instanceToComplete = activity.copy(
-                                        id = activityId,
-                                        date = activityDate,
-                                        isCompleted = true,
-                                        showInCalendar = false
-                                    )
-                                    
-                                    // Salvar instância específica como concluída
-                                    completedRepository.addCompletedActivity(instanceToComplete)
-                                    
-                                    // Adicionar data à lista de exclusões da atividade base
-                                    val updatedExcludedDates = activity.excludedDates + activityDate
-                                    val updatedBaseActivity = activity.copy(excludedDates = updatedExcludedDates)
-                                    
-                                    // Atualizar a atividade base com a nova lista de exclusões
-                                    repository.saveActivity(updatedBaseActivity)
-
-                                    Log.d(TAG, "✅ Primeira instância recorrente marcada como concluída via notificação: ${instanceToComplete.title} - Data: $activityDate")
-                                    
+                        val activity = activities.find { it.id == activityId }
+                        if (activity != null) {
+                            val now = System.currentTimeMillis()
+                            if (recurrenceService.isRecurring(activity)) {
+                                val activityDate = activity.date
+                                val isHourly = activity.recurrenceRule?.removePrefix("RRULE:")?.startsWith("FREQ=HOURLY", ignoreCase = true) == true
+                                val syntheticId = if (isHourly) {
+                                    RecurrenceIdParser.buildInstanceId(activity.id, activityDate, activity.startTime ?: LocalTime.of(0, 0))
                                 } else {
-                                    // Tratar atividade única (não recorrente)
-                                    Log.d(TAG, "✅ Marcando atividade única como concluída via notificação: ${activity.title}")
-                                    
-                                    // Marcar como concluída e salvar no repositório de finalizadas
-                                    val completedActivity = activity.copy(
-                                        isCompleted = true,
-                                        showInCalendar = false
-                                    )
-                                    
-                                    // Salvar no repositório de atividades finalizadas
-                                    completedRepository.addCompletedActivity(completedActivity)
-                                    
-                                    // Remover da lista principal
-                                    repository.deleteActivity(activityId)
-                                    
-                                    Log.d(TAG, "✅ Atividade única marcada como concluída via notificação: ${completedActivity.title}")
+                                    RecurrenceIdParser.buildInstanceId(activity.id, activityDate)
                                 }
+                                val instanceToComplete = activity.copy(
+                                    id = syntheticId,
+                                    date = activityDate,
+                                    isCompleted = true,
+                                    showInCalendar = false,
+                                    lastModified = now
+                                )
+                                completedRepository.addCompletedActivity(instanceToComplete)
+                                val updatedBase = if (isHourly) {
+                                    activity.copy(
+                                        excludedInstances = (activity.excludedInstances + syntheticId).distinct(),
+                                        lastModified = now
+                                    )
+                                } else {
+                                    activity.copy(
+                                        excludedDates = (activity.excludedDates + activityDate).distinct(),
+                                        lastModified = now
+                                    )
+                                }
+                                repository.saveActivity(updatedBase)
                             } else {
-                                Log.w(TAG, "⚠️ Atividade não encontrada para marcar como concluída: $activityId")
+                                val completedActivity = activity.copy(
+                                    isCompleted = true,
+                                    showInCalendar = false,
+                                    lastModified = now
+                                )
+                                completedRepository.addCompletedActivity(completedActivity)
+                                repository.deleteActivity(activityId)
                             }
                         }
                     }

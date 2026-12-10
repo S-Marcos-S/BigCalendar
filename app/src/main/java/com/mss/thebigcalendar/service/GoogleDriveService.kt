@@ -1,9 +1,12 @@
 package com.mss.thebigcalendar.service
 
 import android.content.Context
+import android.util.Log
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount
 import com.google.api.client.extensions.android.http.AndroidHttp
 import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAccountCredential
+import com.google.api.client.googleapis.json.GoogleJsonResponseException
+import com.google.api.client.http.FileContent
 import com.google.api.client.json.gson.GsonFactory
 import com.google.api.services.drive.Drive
 import com.google.api.services.drive.DriveScopes
@@ -32,6 +35,7 @@ class GoogleDriveService(
     }
 
     companion object {
+        private const val TAG = "GoogleDriveService"
         const val BACKUP_FOLDER = "appDataFolder"
     }
 
@@ -44,7 +48,7 @@ class GoogleDriveService(
             parents = listOf(BACKUP_FOLDER)
             this.appProperties = appProperties
         }
-        val mediaContent = com.google.api.client.http.FileContent("application/json", file)
+        val mediaContent = FileContent("application/json", file)
 
         return drive.files().create(fileMetadata, mediaContent).execute()
     }
@@ -55,25 +59,25 @@ class GoogleDriveService(
             .setFields("files(id, name, createdTime, appProperties)")
             .execute()
             .files ?: emptyList()
-        android.util.Log.d("GoogleDriveService", "📂 Arquivos listados no AppDataFolder: ${files.map { "${it.name} (ID: ${it.id})" }}")
+        Log.d(TAG, "Listed ${files.size} files in appDataFolder")
         return files
     }
-    fun downloadBackupFile(fileId: String, destination: File) {
-        android.util.Log.d("GoogleDriveService", "📥 Iniciando download do backup. FileId: $fileId")
-        try {
-            // 1. Tenta obter os metadados para ver se o arquivo existe e está acessível
-            val metadata = drive.files().get(fileId).execute()
-            android.util.Log.d("GoogleDriveService", "✅ Metadados encontrados: nome=${metadata.name}, tamanho=${metadata.size}")
 
-            // 2. Realiza o download
-            drive.files().get(fileId).executeMediaAndDownloadTo(destination.outputStream())
-            android.util.Log.d("GoogleDriveService", "✅ Arquivo baixado com sucesso em: ${destination.absolutePath}")
-        } catch (e: com.google.api.client.googleapis.json.GoogleJsonResponseException) {
-            android.util.Log.e("GoogleDriveService", "❌ Erro da API do Google (Código ${e.statusCode}): ${e.message}")
-            android.util.Log.e("GoogleDriveService", "❌ Detalhes do erro: ${e.content}")
+    fun downloadBackupFile(fileId: String, destination: File) {
+        Log.d(TAG, "Starting backup download. FileId: $fileId")
+        try {
+            val metadata = drive.files().get(fileId).execute()
+            Log.d(TAG, "Metadata resolved: name=${metadata.name}, size=${metadata.size}")
+
+            destination.outputStream().use { outputStream ->
+                drive.files().get(fileId).executeMediaAndDownloadTo(outputStream)
+            }
+            Log.d(TAG, "File downloaded to: ${destination.absolutePath}")
+        } catch (e: GoogleJsonResponseException) {
+            Log.e(TAG, "Google API error (status ${e.statusCode}): ${e.message}")
             throw e
         } catch (e: Exception) {
-            android.util.Log.e("GoogleDriveService", "❌ Erro geral ao baixar o arquivo: ${e.message}", e)
+            Log.e(TAG, "Failed to download backup file: ${e.message}", e)
             throw e
         }
     }

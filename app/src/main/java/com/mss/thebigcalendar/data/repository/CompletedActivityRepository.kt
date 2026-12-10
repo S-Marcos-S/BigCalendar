@@ -72,6 +72,19 @@ class CompletedActivityRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Atomically replaces all completed activities in a single DataStore transaction.
+     */
+    suspend fun replaceAllCompletedActivities(activities: List<Activity>) {
+        context.completedActivitiesDataStore.updateData { currentActivities ->
+            val builder = currentActivities.toBuilder().clearActivities()
+            activities.forEach { activity ->
+                builder.addActivities(activity.toProto())
+            }
+            builder.build()
+        }
+    }
+
     // --- Mappers ---
 
     private fun Activity.toProto(): ActivityProto {
@@ -95,18 +108,33 @@ class CompletedActivityRepository(private val context: Context) {
             .addAllExcludedDates(this.excludedDates)
             .addAllExcludedInstances(this.excludedInstances)
             .setWikipediaLink(this.wikipediaLink ?: "")
+            .setRollover(this.rollover)
             .setLastModified(this.lastModified)
             .build()
     }
 
     private fun ActivityProto.toActivity(): Activity {
+        val parsedStartTime = this.startTime.takeIf { it.isNotEmpty() }?.let {
+            try {
+                LocalTime.parse(it)
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val parsedEndTime = this.endTime.takeIf { it.isNotEmpty() }?.let {
+            try {
+                LocalTime.parse(it)
+            } catch (_: Exception) {
+                null
+            }
+        }
         return Activity(
             id = this.id,
             title = this.title,
             description = this.description.takeIf { it.isNotEmpty() },
             date = this.date,
-            startTime = this.startTime.takeIf { it.isNotEmpty() }?.let { LocalTime.parse(it) },
-            endTime = this.endTime.takeIf { it.isNotEmpty() }?.let { LocalTime.parse(it) },
+            startTime = parsedStartTime,
+            endTime = parsedEndTime,
             isAllDay = this.isAllDay,
             location = this.location.takeIf { it.isNotEmpty() },
             categoryColor = this.categoryColor,
@@ -124,6 +152,7 @@ class CompletedActivityRepository(private val context: Context) {
             excludedDates = this.excludedDatesList.toList(),
             excludedInstances = this.excludedInstancesList.toList(),
             wikipediaLink = this.wikipediaLink.takeIf { it.isNotEmpty() },
+            rollover = this.rollover,
             lastModified = this.lastModified
         )
     }

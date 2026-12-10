@@ -22,8 +22,8 @@ uiText = "1.9.2"
 material3 = "1.4.0"
 slf4j = "1.7.36"
 roomKtx = "2.8.3"
-firebaseCrashlyticsPlugin = "3.0.1"
-firebaseBom = "33.1.1"
+aptabase = "0.0.8"
+sentry = "8.67.0"
 playServicesDrive = "17.0.0"
 compose-multiplatform = "1.7.0"
 kotlinx-coroutines = "1.9.0"
@@ -63,9 +63,8 @@ compose-material-icons-extended = { group = "org.jetbrains.compose.components", 
 # Actually, the icons are in the compose foundation/material libraries in Multiplatform.
 # But "extended" icons might need a specific dependency if they are not in the core.
 androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "roomKtx" }
-firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }
-firebase-crashlytics-ktx = { group = "com.google.firebase", name = "firebase-crashlytics-ktx" }
-firebase-analytics = { group = "com.google.firebase", name = "firebase-analytics-ktx" }
+aptabase-kotlin = { group = "com.github.aptabase", name = "aptabase-kotlin", version.ref = "aptabase" }
+sentry-android = { group = "io.sentry", name = "sentry-android", version.ref = "sentry" }
 play-services-drive = { group = "com.google.android.gms", name = "play-services-drive", version.ref = "playServicesDrive" }
 kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "kotlinx-coroutines" }
 kotlinx-datetime = { group = "org.jetbrains.kotlinx", name = "kotlinx-datetime", version.ref = "kotlinx-datetime" }
@@ -81,4 +80,3 @@ kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref 
 jetbrains-compose = { id = "org.jetbrains.compose", version.ref = "compose-multiplatform" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 protobuf = { id = "com.google.protobuf", version.ref = "protobufPlugin" }
-firebase-crashlytics = { id = "com.google.firebase.crashlytics", version.ref = "firebaseCrashlyticsPlugin" }

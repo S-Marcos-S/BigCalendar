@@ -1,11 +1,20 @@
 package com.mss.thebigcalendar
 
+import androidx.compose.ui.graphics.Color
 import com.google.gson.Gson
 import com.mss.thebigcalendar.data.model.Activity
+import com.mss.thebigcalendar.data.model.ActivityType
 import com.mss.thebigcalendar.data.model.GeminiAction
 import com.mss.thebigcalendar.data.model.GeminiCommandResult
+import com.mss.thebigcalendar.data.model.JsonCalendar
+import com.mss.thebigcalendar.data.model.JsonSchedule
+import com.mss.thebigcalendar.data.model.belongsToJsonCalendar
+import com.mss.thebigcalendar.data.model.toActivity
+import com.mss.thebigcalendar.data.service.BackupService
+import com.mss.thebigcalendar.service.RecurrenceIdParser
 import com.mss.thebigcalendar.service.RecurrenceService
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -16,6 +25,26 @@ import java.time.LocalTime
 class ExampleUnitTest {
     private val recurrenceService = RecurrenceService()
     private val gson = Gson()
+
+    private fun testActivity(
+        id: String,
+        title: String,
+        date: String,
+        startTime: LocalTime? = null,
+        recurrenceRule: String? = null
+    ) = Activity(
+        id = id,
+        title = title,
+        description = null,
+        date = date,
+        startTime = startTime,
+        endTime = null,
+        isAllDay = startTime == null,
+        location = null,
+        categoryColor = "#2196F3",
+        activityType = ActivityType.TASK,
+        recurrenceRule = recurrenceRule
+    )
 
     @Test
     fun addition_isCorrect() {
@@ -98,7 +127,7 @@ class ExampleUnitTest {
 
     @Test
     fun testGenerateRecurringInstances_EveryNHours() {
-        val baseActivity = Activity(
+        val baseActivity = testActivity(
             id = "test_act_hourly",
             title = "Tomar remédio",
             date = "2026-09-05",
@@ -120,7 +149,7 @@ class ExampleUnitTest {
 
     @Test
     fun testGenerateRecurringInstances_EveryNDays() {
-        val baseActivity = Activity(
+        val baseActivity = testActivity(
             id = "test_act_days",
             title = "Treino",
             date = "2026-09-01",
@@ -137,7 +166,7 @@ class ExampleUnitTest {
 
     @Test
     fun testGenerateRecurringInstances_EveryWeek() {
-        val baseActivity = Activity(
+        val baseActivity = testActivity(
             id = "test_act_weekly",
             title = "Reunião semanal",
             date = "2026-09-01",
@@ -154,7 +183,7 @@ class ExampleUnitTest {
 
     @Test
     fun testGenerateRecurringInstances_EveryMonth() {
-        val baseActivity = Activity(
+        val baseActivity = testActivity(
             id = "test_act_monthly",
             title = "Pagar aluguel",
             date = "2026-01-10",
@@ -171,7 +200,7 @@ class ExampleUnitTest {
 
     @Test
     fun testGenerateRecurringInstances_EveryYear() {
-        val baseActivity = Activity(
+        val baseActivity = testActivity(
             id = "test_act_yearly",
             title = "Aniversário",
             date = "2026-05-15",
@@ -188,7 +217,7 @@ class ExampleUnitTest {
 
     @Test
     fun testGenerateRecurringInstances_EveryNYears() {
-        val baseActivity = Activity(
+        val baseActivity = testActivity(
             id = "test_act_n_years",
             title = "Renovação CNH",
             date = "2026-05-15",
@@ -230,5 +259,150 @@ class ExampleUnitTest {
         assertEquals("FREQ=HOURLY;INTERVAL=8", result.recurrenceRule)
         assertEquals(false, result.isAllDay)
         assertEquals("08:00", result.startTime)
+    }
+
+    @Test
+    fun testRecurrenceIdParser_IgnoresUnderscoresInRegularOrGoogleIds() {
+        assertFalse(RecurrenceIdParser.isRecurringInstanceId("sample_birthday_1"))
+        assertFalse(RecurrenceIdParser.isRecurringInstanceId("google_event_abc_123"))
+        assertNull(RecurrenceIdParser.parse("google_event_abc_123"))
+        assertEquals("google_event_abc_123", RecurrenceIdParser.extractBaseId("google_event_abc_123"))
+
+        val parsedDaily = RecurrenceIdParser.parse("google_event_abc_2026-12-10")
+        assertNotNull(parsedDaily)
+        assertEquals("google_event_abc", parsedDaily?.baseId)
+        assertEquals("2026-12-10", parsedDaily?.date)
+        assertNull(parsedDaily?.time)
+
+        val parsedHourly = RecurrenceIdParser.parse("google_event_abc_2026-12-10_08:30")
+        assertNotNull(parsedHourly)
+        assertEquals("google_event_abc", parsedHourly?.baseId)
+        assertEquals("2026-12-10", parsedHourly?.date)
+        assertEquals("08:30", parsedHourly?.time)
+    }
+
+    @Test
+    fun testGoogleRRuleConversionAndParsing() {
+        assertEquals("RRULE:FREQ=DAILY", recurrenceService.toGoogleRRule("DAILY"))
+        assertEquals("RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR", recurrenceService.toGoogleRRule("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR"))
+        assertEquals("RRULE:FREQ=DAILY;INTERVAL=1;UNTIL=20261231", recurrenceService.toGoogleRRule("FREQ=DAILY;INTERVAL=1;UNTIL=2026-12-31"))
+
+        val baseActivity = testActivity(
+            id = "google_evt_1",
+            title = "Standup",
+            date = "2026-09-04", // Friday
+            recurrenceRule = "RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR"
+        )
+        val instances = recurrenceService.generateRecurringInstances(
+            baseActivity,
+            LocalDate.of(2026, 9, 1),
+            LocalDate.of(2026, 9, 30)
+        )
+        assertEquals(listOf("2026-09-14", "2026-09-18", "2026-09-28"), instances.map { it.date })
+    }
+
+    @Test
+    fun testYearlyLeapDayDoesNotDrift() {
+        val baseActivity = testActivity(
+            id = "leap_1",
+            title = "Leap Day",
+            date = "2024-02-29",
+            recurrenceRule = "YEARLY"
+        )
+        val instances = recurrenceService.generateRecurringInstances(
+            baseActivity,
+            LocalDate.of(2024, 1, 1),
+            LocalDate.of(2028, 12, 31)
+        )
+        assertEquals(
+            listOf("2025-02-28", "2026-02-28", "2027-02-28", "2028-02-29"),
+            instances.map { it.date }
+        )
+    }
+
+    @Test
+    fun testMergeSyncState_KeepsImportedJsonCalendarsLocalOnly() {
+        val localCustom = testActivity(
+            id = "custom_1",
+            title = "Dentist",
+            date = "2026-12-10"
+        )
+        val localJson = JsonSchedule(
+            name = "Military Holiday",
+            date = "04-10",
+            summary = "Test summary"
+        ).toActivity(2026, "Military Holidays", Color(0xFF2E7D32))
+
+        val remoteCustom = testActivity(
+            id = "launcher_1",
+            title = "Launcher Task",
+            date = "2026-12-11"
+        )
+
+        val result = BackupService.mergeSyncState(
+            localActivities = listOf(localCustom, localJson),
+            localCompleted = emptyList(),
+            localDeleted = emptyList(),
+            remoteActivities = listOf(remoteCustom),
+            remoteCompleted = emptyList(),
+            remoteDeletedIds = setOf(localJson.id),
+            remoteDeletedTimestamps = mapOf(localJson.id to System.currentTimeMillis())
+        )
+
+        assertFalse(result.mergedCustomActive.any { it.id == localJson.id })
+        assertEquals(setOf("custom_1", "launcher_1"), result.mergedCustomActive.map { it.id }.toSet())
+        assertTrue(result.finalActive.any { it.id == localJson.id })
+        assertEquals(setOf("custom_1", "launcher_1", localJson.id), result.finalActive.map { it.id }.toSet())
+    }
+
+    @Test
+    fun testJsonSchedule_LeapDayAndCalendarMatching() {
+        val militaryColor = Color(0xFF2E7D32)
+        val leapItem = JsonSchedule(name = "Leap Feast", date = "02-29")
+            .toActivity(2026, "Saints", militaryColor)
+        assertEquals("2024-02-29", leapItem.date)
+        assertEquals("JSON_IMPORTED_Saints", leapItem.location)
+
+        val saintsCalendar = JsonCalendar(
+            id = "PREDEFINED_SAINTS",
+            title = "Saints",
+            color = militaryColor,
+            fileName = "saints.json",
+            importDate = 1L,
+            isVisible = true
+        )
+        val sameColorOtherCalendar = JsonCalendar(
+            id = "PREDEFINED_MILITARY_HOLIDAYS",
+            title = "Military Holidays",
+            color = militaryColor,
+            fileName = "military.json",
+            importDate = 1L,
+            isVisible = true
+        )
+        val allCalendars = listOf(saintsCalendar, sameColorOtherCalendar)
+
+        assertTrue(belongsToJsonCalendar(leapItem, saintsCalendar, allCalendars))
+        assertFalse(belongsToJsonCalendar(leapItem, sameColorOtherCalendar, allCalendars))
+
+        val legacyUntaggedItem = leapItem.copy(location = "JSON_IMPORTED_")
+        assertTrue(belongsToJsonCalendar(legacyUntaggedItem, saintsCalendar, allCalendars))
+    }
+
+    @Test
+    fun testFindNewlyImportedFromRemoteIds_FiltersExistingAndGoogleSynced() {
+        val existingLocal = testActivity(id = "local_1", title = "Existing", date = "2026-12-10")
+        val completedLocal = testActivity(id = "done_1", title = "Completed", date = "2026-12-10")
+        val newLauncher = testActivity(id = "launcher_new", title = "From Launcher", date = "2026-12-11")
+        val alreadyGoogle = testActivity(id = "google_evt_9", title = "Google", date = "2026-12-12")
+            .copy(isFromGoogle = true)
+
+        val result = BackupService.findNewlyImportedFromRemoteIds(
+            mergedCustomActive = listOf(existingLocal, newLauncher, alreadyGoogle),
+            localActivities = listOf(existingLocal),
+            localCompleted = listOf(completedLocal),
+            localDeleted = emptyList()
+        )
+
+        assertEquals(setOf("launcher_new"), result)
     }
 }

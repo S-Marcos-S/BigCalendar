@@ -3,16 +3,23 @@ package com.mss.thebigcalendar.data.repository
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.dataStore
+import com.mss.thebigcalendar.data.model.Activity
 import com.mss.thebigcalendar.data.model.ActivityType
 import com.mss.thebigcalendar.data.model.DeletedActivity
+import com.mss.thebigcalendar.data.model.NotificationSettings
+import com.mss.thebigcalendar.data.model.NotificationType
+import com.mss.thebigcalendar.data.model.VisibilityLevel
 import com.mss.thebigcalendar.data.model.proto.DeletedActivitySerializer
 import com.mss.thebigcalendar.data.model.proto.TrashActivities
+import com.mss.thebigcalendar.data.model.proto.TrashActivityDataProto
 import com.mss.thebigcalendar.data.model.proto.TrashActivityProto
 import com.mss.thebigcalendar.data.model.proto.TrashActivityTypeProto
+import com.mss.thebigcalendar.data.model.proto.TrashNotificationSettingsProto
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.util.UUID
 
 private val Context.deletedActivitiesDataStore: DataStore<TrashActivities> by dataStore(
@@ -29,29 +36,39 @@ class DeletedActivityRepository(private val context: Context) {
             }
         }
 
-    suspend fun addDeletedActivity(activity: com.mss.thebigcalendar.data.model.Activity) {
+    suspend fun addDeletedActivity(activity: Activity, deletedBy: String = "Usuário") {
         val deletedActivity = DeletedActivity(
             id = UUID.randomUUID().toString(),
-            originalActivity = activity
+            originalActivity = activity,
+            deletedAt = LocalDateTime.now(),
+            deletedBy = deletedBy
         )
+        addDeletedActivityEntry(deletedActivity)
+    }
 
+    suspend fun addDeletedActivityEntry(deletedActivity: DeletedActivity) {
         context.deletedActivitiesDataStore.updateData { currentTrashActivities ->
             val proto = deletedActivity.toProto()
             val newTrashActivities = currentTrashActivities.toBuilder()
-            newTrashActivities.addTrashActivities(proto)
+            val existingIndex = currentTrashActivities.trashActivitiesList.indexOfFirst {
+                it.id == deletedActivity.id || it.originalActivity.id == deletedActivity.originalActivity.id
+            }
+            if (existingIndex != -1) {
+                newTrashActivities.setTrashActivities(existingIndex, proto)
+            } else {
+                newTrashActivities.addTrashActivities(proto)
+            }
             newTrashActivities.build()
         }
     }
 
-    suspend fun restoreActivity(deletedActivityId: String): com.mss.thebigcalendar.data.model.Activity? {
-        val deletedActivity = context.deletedActivitiesDataStore.data.map { 
+    suspend fun restoreActivity(deletedActivityId: String): Activity? {
+        val deletedActivity = context.deletedActivitiesDataStore.data.map {
             it.trashActivitiesList.find { proto -> proto.id == deletedActivityId }
         }.firstOrNull()?.toDeletedActivity()
 
         if (deletedActivity != null) {
-            // Remover da lixeira
             removeDeletedActivity(deletedActivityId)
-            // Retornar a atividade original para ser restaurada
             return deletedActivity.originalActivity
         }
         return null
@@ -60,7 +77,9 @@ class DeletedActivityRepository(private val context: Context) {
     suspend fun removeDeletedActivity(deletedActivityId: String) {
         context.deletedActivitiesDataStore.updateData { currentTrashActivities ->
             val newTrashActivities = currentTrashActivities.toBuilder()
-            val indexToRemove = currentTrashActivities.trashActivitiesList.indexOfFirst { it.id == deletedActivityId }
+            val indexToRemove = currentTrashActivities.trashActivitiesList.indexOfFirst {
+                it.id == deletedActivityId || it.originalActivity.id == deletedActivityId
+            }
             if (indexToRemove != -1) {
                 newTrashActivities.removeTrashActivities(indexToRemove)
             }
@@ -69,7 +88,7 @@ class DeletedActivityRepository(private val context: Context) {
     }
 
     suspend fun clearAllDeletedActivities() {
-        context.deletedActivitiesDataStore.updateData { 
+        context.deletedActivitiesDataStore.updateData {
             TrashActivities.newBuilder().build()
         }
     }
@@ -78,10 +97,22 @@ class DeletedActivityRepository(private val context: Context) {
         context.deletedActivitiesDataStore.updateData { currentTrashActivities ->
             val newTrashActivities = currentTrashActivities.toBuilder()
             deletedActivities.forEach { deletedActivity ->
-                val proto = deletedActivity.toProto()
-                newTrashActivities.addTrashActivities(proto)
+                newTrashActivities.addTrashActivities(deletedActivity.toProto())
             }
             newTrashActivities.build()
+        }
+    }
+
+    /**
+     * Atomically replaces all deleted activities in a single DataStore transaction.
+     */
+    suspend fun replaceAllDeletedActivities(deletedActivities: List<DeletedActivity>) {
+        context.deletedActivitiesDataStore.updateData { currentTrashActivities ->
+            val builder = currentTrashActivities.toBuilder().clearTrashActivities()
+            deletedActivities.forEach { deletedActivity ->
+                builder.addTrashActivities(deletedActivity.toProto())
+            }
+            builder.build()
         }
     }
 
@@ -97,16 +128,21 @@ class DeletedActivityRepository(private val context: Context) {
     }
 
     private fun TrashActivityProto.toDeletedActivity(): DeletedActivity {
+        val parsedDeletedAt = try {
+            LocalDateTime.parse(this.deletedAt)
+        } catch (_: Exception) {
+            LocalDateTime.now()
+        }
         return DeletedActivity(
             id = this.id,
             originalActivity = this.originalActivity.toActivity(),
-            deletedAt = LocalDateTime.parse(this.deletedAt),
+            deletedAt = parsedDeletedAt,
             deletedBy = this.deletedBy
         )
     }
 
-    private fun com.mss.thebigcalendar.data.model.Activity.toProto(): com.mss.thebigcalendar.data.model.proto.TrashActivityDataProto {
-        return com.mss.thebigcalendar.data.model.proto.TrashActivityDataProto.newBuilder()
+    private fun Activity.toProto(): TrashActivityDataProto {
+        return TrashActivityDataProto.newBuilder()
             .setId(this.id)
             .setTitle(this.title)
             .setDescription(this.description ?: "")
@@ -121,32 +157,98 @@ class DeletedActivityRepository(private val context: Context) {
             .setIsCompleted(this.isCompleted)
             .setShowInCalendar(this.showInCalendar)
             .setLastModified(this.lastModified)
+            .setIsFromGoogle(this.isFromGoogle)
+            .setVisibility(this.visibility.name)
+            .setNotificationSettings(this.notificationSettings.toTrashProto())
+            .addAllExcludedDates(this.excludedDates)
+            .addAllExcludedInstances(this.excludedInstances)
+            .setWikipediaLink(this.wikipediaLink ?: "")
+            .setRollover(this.rollover)
             .build()
     }
 
-    private fun com.mss.thebigcalendar.data.model.proto.TrashActivityDataProto.toActivity(): com.mss.thebigcalendar.data.model.Activity {
-        return com.mss.thebigcalendar.data.model.Activity(
+    private fun TrashActivityDataProto.toActivity(): Activity {
+        val parsedStartTime = this.startTime.takeIf { it.isNotEmpty() }?.let {
+            try {
+                LocalTime.parse(it)
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val parsedEndTime = this.endTime.takeIf { it.isNotEmpty() }?.let {
+            try {
+                LocalTime.parse(it)
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val parsedVisibility = try {
+            if (this.visibility.isNotEmpty()) VisibilityLevel.valueOf(this.visibility) else VisibilityLevel.LOW
+        } catch (_: Exception) {
+            VisibilityLevel.LOW
+        }
+        val parsedNotificationSettings = if (this.hasNotificationSettings()) {
+            this.notificationSettings.toNotificationSettings()
+        } else {
+            NotificationSettings()
+        }
+
+        return Activity(
             id = this.id,
             title = this.title,
             description = this.description.takeIf { it.isNotEmpty() },
             date = this.date,
-            startTime = this.startTime.takeIf { it.isNotEmpty() }?.let { java.time.LocalTime.parse(it) },
-            endTime = this.endTime.takeIf { it.isNotEmpty() }?.let { java.time.LocalTime.parse(it) },
+            startTime = parsedStartTime,
+            endTime = parsedEndTime,
             isAllDay = this.isAllDay,
             location = this.location.takeIf { it.isNotEmpty() },
             categoryColor = this.categoryColor,
             activityType = this.activityType.toActivityType(),
             recurrenceRule = this.recurrenceRule.takeIf { it.isNotEmpty() },
-            notificationSettings = com.mss.thebigcalendar.data.model.NotificationSettings(),
+            notificationSettings = parsedNotificationSettings,
             isCompleted = this.isCompleted,
+            visibility = parsedVisibility,
             showInCalendar = this.showInCalendar,
-            excludedDates = emptyList(), // Para atividades deletadas, não precisamos das datas excluídas
-            excludedInstances = emptyList(), // Para atividades deletadas, não precisamos das instâncias excluídas
+            isFromGoogle = this.isFromGoogle,
+            excludedDates = this.excludedDatesList.toList(),
+            excludedInstances = this.excludedInstancesList.toList(),
+            wikipediaLink = this.wikipediaLink.takeIf { it.isNotEmpty() },
+            rollover = this.rollover,
             lastModified = this.lastModified
         )
     }
 
-    private fun com.mss.thebigcalendar.data.model.ActivityType.toProto(): com.mss.thebigcalendar.data.model.proto.TrashActivityTypeProto {
+    private fun NotificationSettings.toTrashProto(): TrashNotificationSettingsProto {
+        return TrashNotificationSettingsProto.newBuilder()
+            .setIsEnabled(this.isEnabled)
+            .setNotificationTime(this.notificationTime?.toString() ?: "")
+            .setNotificationType(this.notificationType.name)
+            .setCustomMinutesBefore(this.customMinutesBefore ?: 0)
+            .build()
+    }
+
+    private fun TrashNotificationSettingsProto.toNotificationSettings(): NotificationSettings {
+        val type = try {
+            if (this.notificationType.isNotEmpty()) NotificationType.valueOf(this.notificationType) else NotificationType.BEFORE_ACTIVITY
+        } catch (_: Exception) {
+            NotificationType.BEFORE_ACTIVITY
+        }
+        val time = this.notificationTime.takeIf { it.isNotEmpty() }?.let {
+            try {
+                LocalTime.parse(it)
+            } catch (_: Exception) {
+                null
+            }
+        }
+        return NotificationSettings(
+            isEnabled = this.isEnabled,
+            notificationTime = time,
+            notificationType = type,
+            customMinutesBefore = if (this.customMinutesBefore > 0) this.customMinutesBefore else null
+        )
+    }
+
+    private fun ActivityType.toProto(): TrashActivityTypeProto {
         return when (this) {
             ActivityType.EVENT -> TrashActivityTypeProto.TRASH_EVENT
             ActivityType.TASK -> TrashActivityTypeProto.TRASH_TASK
@@ -156,13 +258,13 @@ class DeletedActivityRepository(private val context: Context) {
         }
     }
 
-    private fun com.mss.thebigcalendar.data.model.proto.TrashActivityTypeProto.toActivityType(): com.mss.thebigcalendar.data.model.ActivityType {
+    private fun TrashActivityTypeProto.toActivityType(): ActivityType {
         return when (this) {
             TrashActivityTypeProto.TRASH_EVENT -> ActivityType.EVENT
             TrashActivityTypeProto.TRASH_TASK -> ActivityType.TASK
             TrashActivityTypeProto.TRASH_NOTE -> ActivityType.NOTE
             TrashActivityTypeProto.TRASH_BIRTHDAY -> ActivityType.BIRTHDAY
-            else -> ActivityType.EVENT // Fallback for unrecognized enum values
+            else -> ActivityType.EVENT
         }
     }
 }

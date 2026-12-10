@@ -19,6 +19,8 @@ import com.mss.thebigcalendar.data.model.Theme
 import com.mss.thebigcalendar.data.model.AppIconMode
 import com.mss.thebigcalendar.data.model.ViewMode
 import com.mss.thebigcalendar.data.model.JsonSchedule
+import com.mss.thebigcalendar.data.model.JSON_IMPORTED_LOCATION_PREFIX
+import com.mss.thebigcalendar.data.model.belongsToJsonCalendar
 import com.mss.thebigcalendar.data.model.toActivity
 import com.mss.thebigcalendar.data.model.JsonCalendar
 import com.mss.thebigcalendar.data.model.JsonHoliday
@@ -31,6 +33,7 @@ import com.mss.thebigcalendar.service.GoogleAuthService
 import com.mss.thebigcalendar.service.GoogleCalendarService
 import com.mss.thebigcalendar.service.NotificationService
 import com.mss.thebigcalendar.service.SearchService
+import com.mss.thebigcalendar.service.RecurrenceIdParser
 import com.mss.thebigcalendar.service.RecurrenceService
 import com.mss.thebigcalendar.data.repository.DeletedActivityRepository
 import com.mss.thebigcalendar.data.repository.CompletedActivityRepository
@@ -53,7 +56,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -66,6 +72,7 @@ import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 import java.util.UUID
 import androidx.work.WorkManager
+import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -90,7 +97,9 @@ import android.app.PendingIntent
 import com.mss.thebigcalendar.widget.EventListWidgetService
 import com.mss.thebigcalendar.MainActivity
 import com.mss.thebigcalendar.R
-import com.google.firebase.crashlytics.FirebaseCrashlytics
+import com.mss.thebigcalendar.update.BigCalendarUpdateInfo
+import com.mss.thebigcalendar.update.BigCalendarUpdateManager
+import com.mss.thebigcalendar.telemetry.TelemetryManager
 
 class CalendarViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -271,6 +280,13 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     // Cache System
     private var updateJob: Job? = null
     private var cloudSyncJob: Job? = null
+    private var monthActivitiesJob: Job? = null
+    private var deletedActivitiesJob: Job? = null
+    private var completedActivitiesJob: Job? = null
+    private var jsonCalendarsJob: Job? = null
+    private val predefinedHealMutex = Mutex()
+    private val attemptedPredefinedHeals = mutableSetOf<String>()
+    private var cachedAllJsonActivities: List<Activity> = emptyList()
     private var cachedCalendarDays: List<CalendarDay>? = null
     private var lastUpdateParams: String? = null
     private var cachedBirthdays: Map<LocalDate, List<Activity>> = emptyMap()
@@ -348,9 +364,131 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     fun setCrashlyticsEnabled(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.setCrashlyticsEnabled(enabled)
-            FirebaseCrashlytics.getInstance().setCrashlyticsCollectionEnabled(enabled)
+            TelemetryManager.applyConsent(getApplication(), enabled)
             _uiState.update { it.copy(isCrashlyticsEnabled = enabled) }
         }
+    }
+
+    private fun isViagaraLauncherInstalled(): Boolean {
+        return try {
+            getApplication<Application>().packageManager.getPackageInfo("dev.viagaralauncher", 0)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun refreshLauncherStatus() {
+        _uiState.update { it.copy(isLauncherInstalled = isViagaraLauncherInstalled()) }
+    }
+
+    fun setLauncherSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setLauncherSyncEnabled(enabled)
+            _uiState.update { it.copy(isLauncherSyncEnabled = enabled) }
+            if (enabled) {
+                syncWithLauncher()
+            }
+        }
+    }
+
+    fun setSyncLauncherToGoogle(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setSyncLauncherToGoogle(enabled)
+            _uiState.update { it.copy(syncLauncherToGoogle = enabled) }
+            if (enabled) {
+                flushPendingLauncherGoogleSync()
+            } else {
+                val pending = settingsRepository.pendingLauncherGoogleSyncIds.first()
+                settingsRepository.removePendingLauncherGoogleSyncIds(pending)
+            }
+        }
+    }
+
+    fun onSyncLauncherNow() {
+        if (_uiState.value.isSyncingLauncher) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isSyncingLauncher = true, isLauncherInstalled = isViagaraLauncherInstalled()) }
+            try {
+                val result = backupService.syncWithLocalLauncherFile()
+                if (result.isSuccess) {
+                    flushPendingLauncherGoogleSyncInternal()
+                    withContext(Dispatchers.Main) {
+                        if (monthActivitiesJob?.isActive != true || jsonCalendarsJob?.isActive != true) {
+                            loadData()
+                        } else {
+                            clearCalendarCache()
+                            clearActivityCache()
+                            updateAllDateDependentUI()
+                        }
+                        notifyWidgetsOnly()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e("CalendarViewModel", "Error during manual launcher sync: ${e.message}", e)
+            } finally {
+                _uiState.update { it.copy(isSyncingLauncher = false) }
+            }
+        }
+    }
+
+    private fun flushPendingLauncherGoogleSync() {
+        viewModelScope.launch(Dispatchers.IO) {
+            flushPendingLauncherGoogleSyncInternal()
+        }
+    }
+
+    private suspend fun flushPendingLauncherGoogleSyncInternal() {
+        val account = _uiState.value.googleSignInAccount ?: return
+        try {
+            val pushed = backupService.pushPendingLauncherActivitiesToGoogle(account)
+            if (pushed > 0) {
+                withContext(Dispatchers.Main) {
+                    clearCalendarCache()
+                    clearActivityCache()
+                    updateAllDateDependentUI()
+                    notifyWidgetsOnly()
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("CalendarViewModel", "Error pushing launcher events to Google Calendar: ${e.message}", e)
+        }
+    }
+
+    fun setBetaTester(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setBetaTester(enabled)
+            _uiState.update { it.copy(isBetaTester = enabled) }
+            BigCalendarUpdateManager.checkForUpdates(
+                context = getApplication(),
+                isBetaTester = enabled,
+                force = true
+            )
+        }
+    }
+
+    fun checkForAppUpdates(
+        force: Boolean = false,
+        onResult: ((BigCalendarUpdateInfo?) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val isBeta = _uiState.value.isBetaTester
+            val info = BigCalendarUpdateManager.checkForUpdates(
+                context = getApplication(),
+                isBetaTester = isBeta,
+                force = force
+            )
+            onResult?.invoke(info)
+        }
+    }
+
+    fun openUpdateDialog() {
+        _uiState.update { it.copy(showUpdateDialog = true) }
+    }
+
+    fun dismissUpdateDialog() {
+        BigCalendarUpdateManager.resetDownloadState()
+        _uiState.update { it.copy(showUpdateDialog = false) }
     }
 
     fun setEncryptionSettings(enabled: Boolean, password: String) {
@@ -480,18 +618,33 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     
     private val notificationBroadcastReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
-            if (intent?.action == "com.mss.thebigcalendar.ACTIVITY_COMPLETED") {
-                val activityId = intent.getStringExtra("activity_id")
-                if (activityId != null) {
-                    // Atualizar a UI
-                    updateAllDateDependentUI()
+            when (intent?.action) {
+                "com.mss.thebigcalendar.ACTIVITY_COMPLETED" -> {
+                    val activityId = intent.getStringExtra("activity_id")
+                    if (activityId != null) {
+                        updateAllDateDependentUI()
+                    }
+                }
+                com.mss.thebigcalendar.data.service.LauncherSyncProvider.ACTION_INTERNAL_SYNC_REFRESH -> {
+                    if (monthActivitiesJob?.isActive != true || jsonCalendarsJob?.isActive != true) {
+                        loadData()
+                    } else {
+                        clearCalendarCache()
+                        clearActivityCache()
+                        updateAllDateDependentUI()
+                    }
+                    notifyWidgetsOnly()
+                    flushPendingLauncherGoogleSync()
                 }
             }
         }
     }
     
     private fun registerNotificationBroadcastReceiver() {
-        val filter = android.content.IntentFilter("com.mss.thebigcalendar.ACTIVITY_COMPLETED")
+        val filter = android.content.IntentFilter().apply {
+            addAction("com.mss.thebigcalendar.ACTIVITY_COMPLETED")
+            addAction(com.mss.thebigcalendar.data.service.LauncherSyncProvider.ACTION_INTERNAL_SYNC_REFRESH)
+        }
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
             getApplication<Application>().registerReceiver(notificationBroadcastReceiver, filter, android.content.Context.RECEIVER_NOT_EXPORTED)
         } else {
@@ -520,8 +673,11 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             append("${state.completedActivities.size}_")
             append("${state.nationalHolidays.size}_")
             append("${state.commemorativeDates.size}_")
-            append("${state.jsonHolidays.size}_")
-            append("${state.jsonCalendars.size}")
+            val jsonHolidayTotal = state.jsonHolidays.values.sumOf { it.size }
+            val visibleJsonSignature = state.jsonCalendars
+                .filter { it.isVisible }
+                .joinToString(",") { "${it.id}:${it.title}:${it.color.toArgb()}" }
+            append("${state.jsonHolidays.size}_${jsonHolidayTotal}_${state.jsonCalendars.size}_${visibleJsonSignature}")
         }
     }
 
@@ -748,6 +904,16 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             }
         }
         viewModelScope.launch {
+            settingsRepository.isBetaTester.collect { enabled ->
+                _uiState.update { it.copy(isBetaTester = enabled) }
+                BigCalendarUpdateManager.checkForUpdates(
+                    context = getApplication(),
+                    isBetaTester = enabled,
+                    force = false
+                )
+            }
+        }
+        viewModelScope.launch {
             settingsRepository.encryptionPassword.collect { password ->
                 _uiState.update { it.copy(encryptionPassword = password) }
             }
@@ -783,6 +949,17 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             settingsRepository.syncedDevicesJson.collect { json ->
                 _uiState.update { it.copy(syncedDevices = parseSyncedDevices(json)) }
+            }
+        }
+        _uiState.update { it.copy(isLauncherInstalled = isViagaraLauncherInstalled()) }
+        viewModelScope.launch {
+            settingsRepository.isLauncherSyncEnabled.collect { enabled ->
+                _uiState.update { it.copy(isLauncherSyncEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            settingsRepository.syncLauncherToGoogle.collect { enabled ->
+                _uiState.update { it.copy(syncLauncherToGoogle = enabled) }
             }
         }
         viewModelScope.launch {
@@ -886,18 +1063,19 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         // Carregar calendários JSON
         loadJsonCalendars()
         
-        viewModelScope.launch {
+        deletedActivitiesJob?.cancel()
+        deletedActivitiesJob = viewModelScope.launch {
             deletedActivityRepository.deletedActivities.collect { deletedActivities ->
                 _uiState.update { it.copy(deletedActivities = deletedActivities) }
             }
         }
-        
-        viewModelScope.launch {
+
+        completedActivitiesJob?.cancel()
+        completedActivitiesJob = viewModelScope.launch {
             completedActivityRepository.completedActivities.collect { completedActivities ->
                 _uiState.update { it.copy(completedActivities = completedActivities) }
-                // Limpar cache quando as atividades completadas mudam
+                // Clear cache when completed activities change
                 clearCalendarCache()
-                // Usar debounce para evitar múltiplas atualizações rápidas
                 updateAllDateDependentUI()
             }
         }
@@ -923,32 +1101,20 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
      */
     private fun loadActivitiesForCurrentMonth() {
         val currentMonth = _uiState.value.displayedYearMonth
-        
-        viewModelScope.launch {
-            activityRepository.getActivitiesForMonth(currentMonth).collect { activities ->
-                _uiState.update { it.copy(activities = activities) }
-                
-                // Limpar cache quando as atividades mudam
-                clearCalendarCache()
-                clearActivityCache()
-                // Usar debounce para evitar múltiplas atualizações rápidas
-                updateAllDateDependentUI()
-            }
-        }
+        observeActivitiesForMonth(currentMonth)
     }
 
-    /**
-     * Atualiza as atividades quando o mês muda
-     */
     private fun updateActivitiesForNewMonth(newMonth: YearMonth) {
-        viewModelScope.launch {
-            activityRepository.getActivitiesForMonth(newMonth).collect { activities ->
+        observeActivitiesForMonth(newMonth)
+    }
+
+    private fun observeActivitiesForMonth(month: YearMonth) {
+        monthActivitiesJob?.cancel()
+        monthActivitiesJob = viewModelScope.launch {
+            activityRepository.getActivitiesForMonth(month).collect { activities ->
                 _uiState.update { it.copy(activities = activities) }
-                
-                // Limpar cache quando as atividades mudam
                 clearCalendarCache()
                 clearActivityCache()
-                // Atualizar o calendário
                 updateAllDateDependentUI()
             }
         }
@@ -1402,21 +1568,28 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     }
 
     /**
-     * Sincroniza com arquivo local da Viagara Launcher e atualiza dados e widgets
+     * Synchronizes with Viagara Launcher and refreshes local state without dropping imported calendars.
      */
     fun syncWithLauncher() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                _uiState.update { it.copy(isLauncherInstalled = isViagaraLauncherInstalled()) }
                 val result = backupService.syncWithLocalLauncherFile()
                 if (result.isSuccess) {
-                    loadData()
-                    loadActivitiesForCurrentMonth()
+                    flushPendingLauncherGoogleSyncInternal()
                     withContext(Dispatchers.Main) {
+                        if (monthActivitiesJob?.isActive != true || jsonCalendarsJob?.isActive != true) {
+                            loadData()
+                        } else {
+                            clearCalendarCache()
+                            clearActivityCache()
+                            updateAllDateDependentUI()
+                        }
                         notifyWidgetsOnly()
                     }
                 }
             } catch (e: Exception) {
-                Log.e("CalendarViewModel", "Erro ao sincronizar com launcher: ${e.message}", e)
+                Log.e("CalendarViewModel", "Error syncing with launcher: ${e.message}", e)
             }
         }
     }
@@ -1802,10 +1975,10 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
 
     fun onSaveActivity(activityData: Activity, syncWithGoogle: Boolean = false) {
         viewModelScope.launch {
-            // Verificar duplicidade de agendamentos (ignorando ID e cor de prioridade, tratando instâncias recorrentes)
-            val baseIdToSave = activityData.id.split("_").first()
+            val parsedInstance = RecurrenceIdParser.parse(activityData.id)
+            val baseIdToSave = parsedInstance?.baseId ?: activityData.id
             val isDuplicate = _uiState.value.activities.any { existing ->
-                val existingBaseId = existing.id.split("_").first()
+                val existingBaseId = RecurrenceIdParser.extractBaseId(existing.id)
                 if (existingBaseId == baseIdToSave) false
                 else {
                     existing.title.trim().equals(activityData.title.trim(), ignoreCase = true) &&
@@ -1831,19 +2004,11 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                 return@launch
             }
 
-            // Verificar se é uma edição de instância recorrente
-            val isEditingRecurringInstance = activityData.id.contains("_") && 
-                                           activityData.id != "new" && 
-                                           !activityData.id.isBlank()
-
-            
-            if (isEditingRecurringInstance) {
-                // É uma edição de instância recorrente - aplicar mudanças à atividade base
-                val baseId = activityData.id.split("_").first()
+            if (parsedInstance != null) {
+                val baseId = parsedInstance.baseId
                 val baseActivity = _uiState.value.activities.find { it.id == baseId }
-                
+
                 if (baseActivity != null) {
-                    // Aplicar mudanças à atividade base, mantendo o ID original
                     val updatedBaseActivity = baseActivity.copy(
                         title = activityData.title,
                         description = activityData.description,
@@ -1852,42 +2017,36 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                         isAllDay = activityData.isAllDay,
                         location = activityData.location,
                         categoryColor = activityData.categoryColor,
+                        activityType = activityData.activityType,
                         notificationSettings = activityData.notificationSettings,
                         visibility = activityData.visibility,
-                        showInCalendar = activityData.showInCalendar
-                        // NÃO alterar recurrenceRule para manter a recorrência
+                        showInCalendar = activityData.showInCalendar,
+                        rollover = activityData.rollover,
+                        lastModified = System.currentTimeMillis()
                     )
-                    
-                    // Salvar a atividade base atualizada
+
                     activityRepository.saveActivity(updatedBaseActivity)
-                    
+
                     val notificationService = NotificationService(getApplication())
-                    // Cancelar notificação da instância anterior
                     notificationService.cancelNotification(activityData.id)
-                    val originalInstanceDate = activityData.id.split("_").getOrNull(1)
-                    if (originalInstanceDate != null) {
-                        notificationService.cancelNotification("${baseId}_$originalInstanceDate")
+                    notificationService.cancelNotification(RecurrenceIdParser.buildInstanceId(baseId, parsedInstance.date))
+
+                    if (activityData.notificationSettings.isEnabled &&
+                        activityData.notificationSettings.notificationType != NotificationType.NONE
+                    ) {
+                        val targetDate = activityData.date.takeIf { it.isNotBlank() } ?: parsedInstance.date
+                        val instanceActivity = activityData.copy(
+                            id = RecurrenceIdParser.buildInstanceId(baseId, targetDate),
+                            date = targetDate
+                        )
+                        notificationService.scheduleNotification(instanceActivity)
                     }
 
-                    // Agendar notificação se configurada - usar a instância com a data atualizada
-                    if (activityData.notificationSettings.isEnabled &&
-                        activityData.notificationSettings.notificationType != com.mss.thebigcalendar.data.model.NotificationType.NONE) {
-                        
-                        val targetDate = activityData.date.takeIf { it.isNotBlank() } ?: originalInstanceDate
-                        if (targetDate != null) {
-                            val instanceActivity = activityData.copy(
-                                id = "${baseId}_$targetDate",
-                                date = targetDate
-                            )
-                            notificationService.scheduleNotification(instanceActivity)
-                        }
-                    }
-                    
-                    // Sincronizar com Google Calendar se for evento do Google
                     if (updatedBaseActivity.isFromGoogle) {
                         updateGoogleCalendarEvent(updatedBaseActivity)
                     }
-                    
+
+                    notifyWidgetsDataChanged()
                     closeCreateActivityModal()
                     return@launch
                 }
@@ -2117,23 +2276,20 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                 }
                 else -> {
                     // Para regras personalizadas (CUSTOM), usar o RecurrenceService
-                    if (baseActivity.recurrenceRule?.startsWith("FREQ=") == true) {
+                    if (baseActivity.recurrenceRule?.removePrefix("RRULE:")?.startsWith("FREQ=", ignoreCase = true) == true) {
                         val recurrenceService = RecurrenceService()
                         val startOfMonth = targetDate.withDayOfMonth(1)
                         val endOfMonth = targetDate.with(TemporalAdjusters.lastDayOfMonth())
-                        
+
                         val recurringInstances = recurrenceService.generateRecurringInstances(
                             baseActivity, startOfMonth, endOfMonth
                         )
-                        
-                        // Verificar se alguma instância corresponde à data alvo
-                        val matchingInstance = recurringInstances.find { instance ->
+
+                        val matchingInstances = recurringInstances.filter { instance ->
                             LocalDate.parse(instance.date).isEqual(targetDate)
                         }
-                        
-                        if (matchingInstance != null) {
-                            instances.add(matchingInstance)
-                        }
+
+                        instances.addAll(matchingInstances)
                     }
                 }
             }
@@ -2217,53 +2373,10 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                     
                     withContext(Dispatchers.IO) {
                         try {
-                            // Criar objeto de evento do Google Calendar
-                            val googleEvent = com.google.api.services.calendar.model.Event().apply {
-                                summary = activity.title
-                                description = activity.description
-                                location = activity.location
-                                
-                                // Configurar data e hora
-                                if (activity.isAllDay) {
-                                    start = com.google.api.services.calendar.model.EventDateTime().apply {
-                                        date = com.google.api.client.util.DateTime(activity.date)
-                                    }
-                                    end = com.google.api.services.calendar.model.EventDateTime().apply {
-                                        date = com.google.api.client.util.DateTime(activity.date)
-                                    }
-                                } else {
-                                    val startDateTime = java.time.LocalDateTime.of(
-                                        java.time.LocalDate.parse(activity.date),
-                                        activity.startTime ?: java.time.LocalTime.of(9, 0)
-                                    )
-                                    val endDateTime = java.time.LocalDateTime.of(
-                                        java.time.LocalDate.parse(activity.date),
-                                        activity.endTime ?: java.time.LocalTime.of(10, 0)
-                                    )
-                                    
-                                    start = com.google.api.services.calendar.model.EventDateTime().apply {
-                                        dateTime = com.google.api.client.util.DateTime(
-                                            startDateTime.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
-                                        )
-                                    }
-                                    end = com.google.api.services.calendar.model.EventDateTime().apply {
-                                        dateTime = com.google.api.client.util.DateTime(
-                                            endDateTime.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
-                                        )
-                                    }
-                                }
-                                
-                                // Configurar regra de repetição se houver
-                                if (!activity.recurrenceRule.isNullOrEmpty()) {
-                                    recurrence = listOf(activity.recurrenceRule)
-                                }
-                            }
-                            
-                            // Atualizar o evento no Google Calendar
+                            val googleEvent = googleCalendarService.toGoogleCalendarEvent(activity, includeBirthdayRule = false)
                             calendarService.events().update("primary", activity.id, googleEvent).execute()
-                            
                         } catch (e: Exception) {
-                            Log.w("CalendarViewModel", "⚠️ Não foi possível atualizar evento no Google Calendar: ${activity.title}", e)
+                            Log.w("CalendarViewModel", "Could not update Google Calendar event: ${activity.title}", e)
                         }
                     }
                 } else {
@@ -2276,69 +2389,10 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     }
 
     /**
-     * Insere um novo evento no Google Calendar e retorna o ID do evento criado
+     * Inserts a new event in Google Calendar and returns the created event ID.
      */
     private suspend fun insertGoogleCalendarEvent(activity: Activity, account: GoogleSignInAccount): String? {
-        return withContext(Dispatchers.IO) {
-            try {
-                val calendarService = googleCalendarService.getCalendarService(account)
-
-                val googleEvent = com.google.api.services.calendar.model.Event().apply {
-                    summary = activity.title
-                    description = activity.description
-                    location = activity.location
-
-                    // Datas/horários
-                    if (activity.isAllDay) {
-                        start = com.google.api.services.calendar.model.EventDateTime().apply {
-                            date = com.google.api.client.util.DateTime(activity.date)
-                        }
-                        end = com.google.api.services.calendar.model.EventDateTime().apply {
-                            date = com.google.api.client.util.DateTime(activity.date)
-                        }
-                    } else {
-                        val startDateTime = java.time.LocalDateTime.of(
-                            java.time.LocalDate.parse(activity.date),
-                            activity.startTime ?: java.time.LocalTime.of(9, 0)
-                        )
-                        val endDateTime = java.time.LocalDateTime.of(
-                            java.time.LocalDate.parse(activity.date),
-                            activity.endTime ?: (activity.startTime?.plusHours(1) ?: java.time.LocalTime.of(10, 0))
-                        )
-
-                        start = com.google.api.services.calendar.model.EventDateTime().apply {
-                            dateTime = com.google.api.client.util.DateTime(
-                                startDateTime.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
-                            )
-                        }
-                        end = com.google.api.services.calendar.model.EventDateTime().apply {
-                            dateTime = com.google.api.client.util.DateTime(
-                                endDateTime.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
-                            )
-                        }
-                    }
-
-                    // Regra de repetição: para aniversários, padronizar YEARLY se não houver
-                    when (activity.activityType) {
-                        com.mss.thebigcalendar.data.model.ActivityType.BIRTHDAY -> {
-                            val rule = activity.recurrenceRule?.takeIf { it.isNotEmpty() } ?: "RRULE:FREQ=YEARLY"
-                            recurrence = listOf(rule)
-                        }
-                        else -> {
-                            if (!activity.recurrenceRule.isNullOrEmpty()) {
-                                recurrence = listOf(activity.recurrenceRule)
-                            }
-                        }
-                    }
-                }
-
-                val created = calendarService.events().insert("primary", googleEvent).execute()
-                created?.id
-            } catch (e: Exception) {
-                Log.e("CalendarViewModel", "❌ Erro ao inserir evento no Google Calendar", e)
-                null
-            }
-        }
+        return googleCalendarService.insertEvent(activity, account)
     }
 
     /**
@@ -2388,28 +2442,15 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     fun onDeleteActivityConfirm() {
         viewModelScope.launch {
             _uiState.value.activityIdToDelete?.let { activityId ->
-                // Buscar a atividade pelo ID ou, se for instância recorrente, buscar pela atividade base
+                val parsedInstance = RecurrenceIdParser.parse(activityId)
                 var activityToDelete = _uiState.value.activities.find { it.id == activityId }
-                
-                // Se não encontrou pelo ID e parece ser uma instância recorrente, buscar pela atividade base
-                if (activityToDelete == null && activityId.contains("_")) {
-                    val baseId = activityId.split("_").first()
+                    ?: _uiState.value.completedActivities.find { it.id == activityId }
+
+                if (activityToDelete == null && parsedInstance != null) {
+                    val baseId = parsedInstance.baseId
                     activityToDelete = _uiState.value.activities.find { it.id == baseId }
-                }
-                
-                // Se ainda não encontrou, buscar por título e regra de recorrência
-                if (activityToDelete == null && activityId.contains("_")) {
-                    val baseId = activityId.split("_").first()
-                    val allActivities = _uiState.value.activities
-                    activityToDelete = allActivities.find { 
-                        it.id == baseId || 
-                        (it.id.contains(baseId) && it.id.contains("_"))
-                    }
-                }
-                
-                // Se ainda não encontrou, buscar nas atividades finalizadas
-                if (activityToDelete == null) {
-                    activityToDelete = _uiState.value.completedActivities.find { it.id == activityId }
+                        ?: _uiState.value.activities.find { it.id.startsWith("${baseId}_") }
+                        ?: _uiState.value.completedActivities.find { it.id == baseId }
                 }
                 
                 if (activityToDelete != null) {
@@ -2578,11 +2619,9 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
 
     fun openCreateActivityModal(activity: Activity? = null, activityType: ActivityType = ActivityType.EVENT) {
         val template = if (activity != null) {
-            // Se for uma instância recorrente, carregar os dados da atividade base
-            if (activity.id.contains("_") && activity.id != "new") {
-                val baseId = activity.id.split("_").first()
-                val baseActivity = _uiState.value.activities.find { it.id == baseId }
-                baseActivity ?: activity
+            val parsed = RecurrenceIdParser.parse(activity.id)
+            if (parsed != null) {
+                _uiState.value.activities.find { it.id == parsed.baseId } ?: activity
             } else {
                 activity
             }
@@ -2702,25 +2741,16 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
      */
     fun markActivityAsCompletedInternal(activityId: String) {
         viewModelScope.launch {
-            
-            // Verificar se é uma instância recorrente (ID contém data)
-            val isRecurringInstance = activityId.contains("_") && activityId.split("_").size >= 2
-            
-            if (isRecurringInstance) {
-                // Tratar instância recorrente específica
-                val parts = activityId.split("_")
-                val baseId = parts[0]
-                val instanceDate = parts[1]
-                val instanceTime = if (parts.size >= 3) parts[2] else null
+            val parsedInstance = RecurrenceIdParser.parse(activityId)
 
-                
-                // Buscar a atividade base
+            if (parsedInstance != null) {
+                val baseId = parsedInstance.baseId
+                val instanceDate = parsedInstance.date
+                val instanceTime = parsedInstance.time
+
                 val baseActivity = _uiState.value.activities.find { it.id == baseId }
-                
-                if (baseActivity != null && recurrenceService.isRecurring(baseActivity)) {
 
-                    
-                    // Criar instância específica para salvar como concluída
+                if (baseActivity != null && recurrenceService.isRecurring(baseActivity)) {
                     val instanceToComplete = baseActivity.copy(
                         id = activityId,
                         date = instanceDate,
@@ -2728,136 +2758,97 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                         showInCalendar = false,
                         lastModified = System.currentTimeMillis()
                     )
-                    
-                    // Salvar instância específica como concluída
+
                     completedActivityRepository.addCompletedActivity(instanceToComplete)
-                    
-                    // Para atividades HOURLY, adicionar instância específica à lista de exclusões
-                    // Para outras atividades, adicionar data à lista de exclusões
-                    val updatedBaseActivity = if (baseActivity.recurrenceRule?.startsWith("FREQ=HOURLY") == true) {
-                        // Para atividades HOURLY, sempre incluir horário no ID da instância
-                        val timeString = instanceTime?.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")) ?: "00:00"
+
+                    val updatedBaseActivity = if (baseActivity.recurrenceRule?.removePrefix("RRULE:")?.startsWith("FREQ=HOURLY", ignoreCase = true) == true) {
+                        val timeString = instanceTime ?: "00:00"
                         val instanceId = "${baseActivity.id}_${instanceDate}_${timeString}"
-                        val updatedExcludedInstances = baseActivity.excludedInstances + instanceId
+                        val updatedExcludedInstances = (baseActivity.excludedInstances + instanceId).distinct()
                         baseActivity.copy(
                             excludedInstances = updatedExcludedInstances,
                             lastModified = System.currentTimeMillis()
                         )
                     } else {
-                        val updatedExcludedDates = baseActivity.excludedDates + instanceDate
+                        val updatedExcludedDates = (baseActivity.excludedDates + instanceDate).distinct()
                         baseActivity.copy(
                             excludedDates = updatedExcludedDates,
                             lastModified = System.currentTimeMillis()
                         )
                     }
-                    
-                        // Atualizar a atividade base com a nova lista de exclusões
-                        activityRepository.saveActivity(updatedBaseActivity)
-                        
-                        // Cancelar a notificação para a instância específica concluída
-                        val notificationService = NotificationService(getApplication())
-                        notificationService.cancelNotification(activityId)
-                        
-                        // Atualizar a UI
-                        updateAllDateDependentUI()
-                        
-                        // Notificar widgets sobre a mudança
-                        notifyWidgetsDataChanged()
-                    
+
+                    activityRepository.saveActivity(updatedBaseActivity)
+
+                    val notificationService = NotificationService(getApplication())
+                    notificationService.cancelNotification(activityId)
+
+                    updateAllDateDependentUI()
+                    notifyWidgetsDataChanged()
+                    return@launch
                 }
-            } else {
-                // Tratar atividade única ou atividade base
-                val activityToComplete = _uiState.value.activities.find { it.id == activityId }
-                
-                if (activityToComplete != null) {
-                    // Verificar se é uma atividade recorrente
-                    if (recurrenceService.isRecurring(activityToComplete)) {
-                        // Para atividades recorrentes (primeira instância), sempre tratar como instância específica
-                        val activityDate = activityToComplete.date
+            }
 
-                        
-                        // Criar instância específica para salvar como concluída
-                        val instanceToComplete = activityToComplete.copy(
-                            id = activityId,
-                            date = activityDate,
-                            isCompleted = true,
-                            showInCalendar = false,
-                            lastModified = System.currentTimeMillis()
+            val activityToComplete = _uiState.value.activities.find { it.id == activityId }
+            if (activityToComplete != null) {
+                if (recurrenceService.isRecurring(activityToComplete)) {
+                    val activityDate = activityToComplete.date
+                    val isHourly = activityToComplete.recurrenceRule?.removePrefix("RRULE:")?.startsWith("FREQ=HOURLY", ignoreCase = true) == true
+                    val syntheticInstanceId = if (isHourly) {
+                        RecurrenceIdParser.buildInstanceId(
+                            activityToComplete.id,
+                            activityDate,
+                            activityToComplete.startTime ?: LocalTime.of(0, 0)
                         )
-                        
-                        // Salvar instância específica como concluída
-                        completedActivityRepository.addCompletedActivity(instanceToComplete)
-                        
-                        // Para atividades HOURLY, implementar estratégia especial para primeira instância
-                        val updatedBaseActivity = if (activityToComplete.recurrenceRule?.startsWith("FREQ=HOURLY") == true) {
-                            val activityTime = activityToComplete.startTime
-                            val timeString = activityTime?.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")) ?: "00:00"
-                            val instanceId = "${activityToComplete.id}_${activityDate}_${timeString}"
-                            
-                            // Para TODAS as instâncias, apenas adicionar à lista de exclusões
-                            val updatedExcludedInstances = activityToComplete.excludedInstances + instanceId
-                            activityToComplete.copy(
-                                excludedInstances = updatedExcludedInstances,
-                                lastModified = System.currentTimeMillis()
-                            )
-                        } else {
-                            val updatedExcludedDates = activityToComplete.excludedDates + activityDate
-                            activityToComplete.copy(
-                                excludedDates = updatedExcludedDates,
-                                lastModified = System.currentTimeMillis()
-                            )
-                        }
-                        
-                        // Atualizar a atividade base com a nova lista de exclusões
-                        activityRepository.saveActivity(updatedBaseActivity)
-
-                        // Cancelar a notificação para a primeira instância recorrente
-                        val notificationService = NotificationService(getApplication())
-                        val timeString = activityToComplete.startTime?.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
-                        val instanceId = if (activityToComplete.recurrenceRule?.startsWith("FREQ=HOURLY") == true && timeString != null) {
-                            "${activityToComplete.id}_${activityToComplete.date}_$timeString"
-                        } else {
-                            "${activityToComplete.id}_${activityToComplete.date}"
-                        }
-                        notificationService.cancelNotification(instanceId)
-
-                        // Atualizar a UI
-                        updateAllDateDependentUI()
-                        
-                        // Notificar widgets sobre a mudança
-                        notifyWidgetsDataChanged()
-                        
                     } else {
-                        // Tratar atividade única (não recorrente)
-                        
-                        // Marcar como concluída e salvar no repositório de finalizadas
-                        val completedActivity = activityToComplete.copy(
-                            isCompleted = true,
-                            showInCalendar = false, // Ocultar do calendário mensal
+                        RecurrenceIdParser.buildInstanceId(activityToComplete.id, activityDate)
+                    }
+
+                    // Always store completed recurring occurrences under a synthetic instance ID so the base ID remains active
+                    val instanceToComplete = activityToComplete.copy(
+                        id = syntheticInstanceId,
+                        date = activityDate,
+                        isCompleted = true,
+                        showInCalendar = false,
+                        lastModified = System.currentTimeMillis()
+                    )
+
+                    completedActivityRepository.addCompletedActivity(instanceToComplete)
+
+                    val updatedBaseActivity = if (isHourly) {
+                        val updatedExcludedInstances = (activityToComplete.excludedInstances + syntheticInstanceId).distinct()
+                        activityToComplete.copy(
+                            excludedInstances = updatedExcludedInstances,
                             lastModified = System.currentTimeMillis()
                         )
-                        
-                        // Salvar no repositório de atividades finalizadas
-                        completedActivityRepository.addCompletedActivity(completedActivity)
-                        
-                        // Remover da lista principal
-                        activityRepository.deleteActivity(activityId)
-                        
-                        // ✅ Desativar despertadores órfãos para atividades não repetitivas finalizadas
-                        disableOrphanedAlarms(activityId, activityToComplete.title)
-                        
-                        // Sincronizar com Google Calendar se for evento do Google
-                        if (activityToComplete.isFromGoogle) {
-                            deleteFromGoogleCalendar(activityToComplete)
-                        }
-
-                        
-                        // Atualizar a UI após marcar como concluída
-                        updateAllDateDependentUI()
-                        
-                        // Notificar widgets sobre a mudança
-                        notifyWidgetsDataChanged()
+                    } else {
+                        val updatedExcludedDates = (activityToComplete.excludedDates + activityDate).distinct()
+                        activityToComplete.copy(
+                            excludedDates = updatedExcludedDates,
+                            lastModified = System.currentTimeMillis()
+                        )
                     }
+
+                    activityRepository.saveActivity(updatedBaseActivity)
+
+                    val notificationService = NotificationService(getApplication())
+                    notificationService.cancelNotification(syntheticInstanceId)
+
+                    updateAllDateDependentUI()
+                    notifyWidgetsDataChanged()
+                } else {
+                    val completedActivity = activityToComplete.copy(
+                        isCompleted = true,
+                        showInCalendar = false,
+                        lastModified = System.currentTimeMillis()
+                    )
+
+                    completedActivityRepository.addCompletedActivity(completedActivity)
+                    activityRepository.deleteActivity(activityId)
+                    disableOrphanedAlarms(activityId, activityToComplete.title)
+
+                    // Do not delete Google Calendar events when merely marking them completed locally
+                    updateAllDateDependentUI()
+                    notifyWidgetsDataChanged()
                 }
             }
         }
@@ -2880,10 +2871,9 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
             
             // Filtrar alarmes que podem estar associados a esta atividade
             val orphanedAlarms = activeAlarms.filter { alarm ->
-                // Verificar se o alarme pode estar associado à atividade
-                alarm.label.contains(activityTitle, ignoreCase = true) ||
                 alarm.id == activityId ||
-                alarm.id.contains(activityId)
+                    alarm.id.startsWith("${activityId}_") ||
+                    (activityTitle.isNotBlank() && alarm.label.equals(activityTitle, ignoreCase = true))
             }
             
             if (orphanedAlarms.isNotEmpty()) {
@@ -3184,22 +3174,84 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         }
     }
     
+    fun revertCompletedActivity(activityId: String) {
+        viewModelScope.launch {
+            try {
+                val target = _uiState.value.completedActivities.find { it.id == activityId }
+                    ?: completedActivityRepository.completedActivities.first().find { it.id == activityId }
+                    ?: return@launch
+
+                val now = System.currentTimeMillis()
+                completedActivityRepository.removeCompletedActivity(activityId)
+
+                val parsedInstance = RecurrenceIdParser.parse(activityId)
+                val restoredActivity: Activity = if (parsedInstance != null) {
+                    val baseId = parsedInstance.baseId
+                    val instanceDate = parsedInstance.date
+                    val existingBase = activityRepository.activities.first().find { it.id == baseId }
+                    if (existingBase != null) {
+                        val isHourly = existingBase.recurrenceRule?.removePrefix("RRULE:")?.startsWith("FREQ=HOURLY", ignoreCase = true) == true
+                        existingBase.copy(
+                            excludedDates = if (isHourly) existingBase.excludedDates else (existingBase.excludedDates - instanceDate),
+                            excludedInstances = if (isHourly) (existingBase.excludedInstances - activityId) else existingBase.excludedInstances,
+                            isCompleted = false,
+                            showInCalendar = true,
+                            lastModified = now
+                        )
+                    } else {
+                        target.copy(
+                            id = baseId,
+                            date = instanceDate,
+                            isCompleted = false,
+                            showInCalendar = true,
+                            recurrenceRule = null,
+                            lastModified = now
+                        )
+                    }
+                } else {
+                    target.copy(
+                        isCompleted = false,
+                        showInCalendar = true,
+                        lastModified = now
+                    )
+                }
+
+                activityRepository.saveActivity(restoredActivity)
+                if (restoredActivity.notificationSettings.isEnabled &&
+                    restoredActivity.notificationSettings.notificationType != NotificationType.NONE
+                ) {
+                    NotificationService(getApplication()).scheduleNotification(restoredActivity)
+                }
+
+                loadData()
+                loadActivitiesForCurrentMonth()
+                notifyWidgetsDataChanged()
+            } catch (e: Exception) {
+                Log.e("CalendarViewModel", "Error reverting completed activity: ${e.message}", e)
+            }
+        }
+    }
+
     fun deleteCompletedActivity(activityId: String) {
         viewModelScope.launch {
             try {
-                // Remover da lista de atividades concluídas
+                val target = _uiState.value.completedActivities.find { it.id == activityId }
+                    ?: completedActivityRepository.completedActivities.first().find { it.id == activityId }
+
+                if (target != null) {
+                    deletedActivityRepository.addDeletedActivity(target)
+                }
                 completedActivityRepository.removeCompletedActivity(activityId)
-                
-                // Atualizar o estado da UI
+
                 _uiState.update { currentState ->
                     currentState.copy(
                         completedActivities = currentState.completedActivities.filter { it.id != activityId }
                     )
                 }
-                
-                println("🗑️ Atividade concluída removida permanentemente: $activityId")
+                updateAllDateDependentUI()
+                notifyWidgetsDataChanged()
             } catch (e: Exception) {
-                println("❌ Erro ao remover atividade concluída: ${e.message}")
+                Log.e("CalendarViewModel", "Error deleting completed activity: ${e.message}", e)
             }
         }
     }
@@ -3224,15 +3276,72 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     }
     
     fun manualGoogleSync() {
-        syncActivitiesWithCloud()
+        syncAllGoogleServices()
     }
-    
+
     fun syncGoogleCalendarSimple() {
-        syncActivitiesWithCloud()
+        syncAllGoogleServices()
     }
-    
+
     fun onManualSync() {
-        syncActivitiesWithCloud()
+        syncAllGoogleServices()
+    }
+
+    private fun syncAllGoogleServices() {
+        val account = _uiState.value.googleSignInAccount ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isSyncing = true, syncErrorMessage = null, syncProgress = null) }
+            try {
+                // 0. Push any pending events brought from Viagara Launcher to Google Calendar
+                backupService.pushPendingLauncherActivitiesToGoogle(account)
+
+                // 1. Sync Google Calendar events first (incremental)
+                val calendarResult = progressiveSyncService.syncProgressively(account, forceFullSync = false) { progress ->
+                    _uiState.update { it.copy(syncProgress = progress) }
+                }
+                if (calendarResult.isFailure) {
+                    Log.w("CalendarViewModel", "Google Calendar sync step failed; continuing with Drive sync", calendarResult.exceptionOrNull())
+                }
+
+                // 2. Sync cross-device state via Google Drive appDataFolder
+                backupService.syncActivitiesWithCloud(account)
+                    .onSuccess {
+                        _uiState.update { it.copy(
+                            isSyncing = false,
+                            showDecryptionDialog = false,
+                            decryptionErrorMessage = null,
+                            lastGoogleSyncTime = System.currentTimeMillis()
+                        ) }
+                        scheduleAutomaticSync()
+                        loadData()
+                        viewModelScope.launch {
+                            delay(500)
+                            notifyWidgetsOnly()
+                        }
+                    }
+                    .onFailure { exception ->
+                        Log.e("CalendarViewModel", "Drive sync failed", exception)
+                        if (exception is com.mss.thebigcalendar.crypto.DecryptionRequiredException || exception is com.mss.thebigcalendar.crypto.DecryptionFailedException) {
+                            _uiState.update { it.copy(
+                                isSyncing = false,
+                                showDecryptionDialog = true,
+                                decryptionErrorMessage = exception.message
+                            ) }
+                        } else {
+                            _uiState.update { it.copy(
+                                isSyncing = false,
+                                syncErrorMessage = getApplication<Application>().getString(R.string.sync_failed, exception.message ?: "")
+                            ) }
+                        }
+                    }
+            } catch (e: Exception) {
+                Log.e("CalendarViewModel", "Unexpected error during sync", e)
+                _uiState.update { it.copy(
+                    isSyncing = false,
+                    syncErrorMessage = getApplication<Application>().getString(R.string.unexpected_error, e.message ?: "")
+                ) }
+            }
+        }
     }
 
     fun syncActivitiesWithCloud(providedPassword: String? = null) {
@@ -3341,24 +3450,23 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
      */
     private fun scheduleAutomaticSync() {
         val workManager = WorkManager.getInstance(getApplication())
-        
-        // Cancelar trabalhos anteriores
-        workManager.cancelAllWorkByTag("google_calendar_sync")
-        
-        // Criar restrições (só sincronizar com internet)
+
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
-        
-        // Agendar sincronização diária
+
         val syncWorkRequest = PeriodicWorkRequestBuilder<GoogleCalendarSyncWorker>(
             1, TimeUnit.DAYS
         )
             .setConstraints(constraints)
             .addTag("google_calendar_sync")
             .build()
-        
-        workManager.enqueue(syncWorkRequest)
+
+        workManager.enqueueUniquePeriodicWork(
+            GoogleCalendarSyncWorker.WORK_NAME,
+            ExistingPeriodicWorkPolicy.UPDATE,
+            syncWorkRequest
+        )
     }
     
     fun closeTrashScreen() {
@@ -3609,10 +3717,10 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                         clearAllCurrentData()
                         _uiState.update { it.copy(restoreProgress = 0.2f) }
 
-                        result.activities.forEach { activity -> activityRepository.saveActivity(activity) }
+                        activityRepository.replaceAllActivities(result.activities)
                         _uiState.update { it.copy(restoreProgress = 0.5f) }
 
-                        result.deletedActivities.forEach { deletedActivity -> deletedActivityRepository.addDeletedActivity(deletedActivity.originalActivity) }
+                        result.deletedActivities.forEach { deletedActivity -> deletedActivityRepository.addDeletedActivityEntry(deletedActivity) }
                         _uiState.update { it.copy(restoreProgress = 0.65f) }
 
                         result.completedActivities.forEach { activity -> completedActivityRepository.addCompletedActivity(activity) }
@@ -3759,85 +3867,75 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                 val uri = currentState.selectedJsonUri
                 
                 if (fileName != null && uri != null) {
-                    // Processar o arquivo JSON (salva atividades e depois o calendário)
                     processJsonFile(fileName, uri, title, color)
                 } else if (jsonContent.isNotBlank()) {
-                    // Processar conteúdo JSON digitado diretamente (salva atividades e depois o calendário)
                     processJsonContent(jsonContent, title, color)
                 } else {
-                    Log.e(TAG, "Nem arquivo nem conteúdo JSON fornecidos")
+                    Log.e(TAG, "Neither JSON file nor JSON content provided")
+                }
+
+                closeJsonConfigScreen()
+                if (monthActivitiesJob?.isActive != true || jsonCalendarsJob?.isActive != true) {
+                    loadData()
                 }
                 
-                // Fechar a tela de configuração
-                closeJsonConfigScreen()
-                
-                // Recarregar dados
-                loadData()
-                
             } catch (e: Exception) {
-                Log.e(TAG, "Erro ao salvar configuração JSON", e)
+                Log.e(TAG, "Error saving JSON calendar configuration", e)
             }
         }
     }
-    
-    private suspend fun processJsonFile(fileName: String, uri: android.net.Uri, calendarTitle: String, calendarColor: androidx.compose.ui.graphics.Color) {
-        try {
-            
-            // Ler o arquivo JSON
-            val jsonString = readJsonFile(uri)
-            if (jsonString == null) {
-                Log.e(TAG, "Erro ao ler arquivo JSON")
-                return
-            }
-            
-            // Fazer parse do JSON
-            val jsonArray = JSONArray(jsonString)
-            val schedules = mutableListOf<JsonSchedule>()
-            
-            for (i in 0 until jsonArray.length()) {
-                try {
-                    val jsonObject = jsonArray.getJSONObject(i)
-                    
-                    val name = jsonObject.getString("name")
-                    val date = jsonObject.getString("date")
-                    val summary = try {
-                        jsonObject.optString("summary", null).takeIf { it.isNotEmpty() }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Erro ao obter summary do item $i: ${e.message}")
-                        null
-                    }
-                    val wikipediaLink = try {
-                        jsonObject.optString("wikipediaLink", null).takeIf { it.isNotEmpty() }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Erro ao obter wikipediaLink do item $i: ${e.message}")
-                        null
-                    }
-                    
-                    
-                    val schedule = JsonSchedule(
+
+    private fun parseJsonSchedules(jsonString: String): List<JsonSchedule> {
+        val jsonArray = JSONArray(jsonString)
+        val schedules = mutableListOf<JsonSchedule>()
+        for (i in 0 until jsonArray.length()) {
+            try {
+                val jsonObject = jsonArray.getJSONObject(i)
+                val name = jsonObject.getString("name")
+                val date = jsonObject.getString("date")
+                val summary = try {
+                    jsonObject.optString("summary", "").takeIf { it.isNotEmpty() && it != "null" }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to read summary for JSON item $i: ${e.message}")
+                    null
+                }
+                val wikipediaLink = try {
+                    jsonObject.optString("wikipediaLink", "").takeIf { it.isNotEmpty() && it != "null" }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to read wikipediaLink for JSON item $i: ${e.message}")
+                    null
+                }
+                schedules.add(
+                    JsonSchedule(
                         name = name,
                         date = date,
                         summary = summary,
                         wikipediaLink = wikipediaLink
                     )
-                    schedules.add(schedule)
-                    
-                } catch (e: Exception) {
-                    Log.e(TAG, "Erro ao processar item $i do JSON: ${e.message}")
-                    e.printStackTrace()
-                }
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to parse JSON item $i: ${e.message}")
             }
-            
-            
-            // Converter para Activities
+        }
+        return schedules
+    }
+    
+    private suspend fun processJsonFile(fileName: String, uri: android.net.Uri, calendarTitle: String, calendarColor: androidx.compose.ui.graphics.Color) {
+        try {
+            val jsonString = readJsonFile(uri)
+            if (jsonString == null) {
+                Log.e(TAG, "Failed to read JSON file")
+                return
+            }
+
+            val schedules = parseJsonSchedules(jsonString)
             val activities = schedules.map { jsonSchedule ->
                 jsonSchedule.toActivity(java.time.LocalDate.now().year, calendarTitle, calendarColor)
             }
-            
-            // 1. Salvar no banco de dados primeiro!
+
+            // Persist activities before saving calendar metadata so combined observers never see an empty calendar.
             activityRepository.saveAllActivities(activities)
-            
-            // 2. Criar e salvar o calendário JSON depois, para que ao disparar o collect as atividades já existam
+
             val jsonCalendar = JsonCalendar(
                 id = UUID.randomUUID().toString(),
                 title = calendarTitle,
@@ -3847,78 +3945,28 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                 isVisible = true
             )
             jsonCalendarRepository.saveJsonCalendar(jsonCalendar)
-            
-            // Recarregar atividades para atualizar a UI
+
             loadActivitiesForCurrentMonth()
-            
-            // Atualizar agendamentos JSON para a data selecionada
             updateJsonCalendarActivitiesForSelectedDate()
-            
-            // Notificar widgets sobre a mudança
+
             viewModelScope.launch {
-                delay(500) // Aguardar 500ms para garantir que os dados foram persistidos
+                delay(500)
                 notifyWidgetsDataChanged()
             }
-            
         } catch (e: Exception) {
-            Log.e(TAG, "Erro ao processar arquivo JSON", e)
+            Log.e(TAG, "Error processing JSON file", e)
         }
     }
     
     private suspend fun processJsonContent(jsonContent: String, calendarTitle: String, calendarColor: androidx.compose.ui.graphics.Color) {
         try {
-            
-            
-            
-            // Fazer parse do JSON
-            Log.d(TAG, "JSON string length: ${jsonContent.length}")
-            val jsonArray = JSONArray(jsonContent)
-            val schedules = mutableListOf<JsonSchedule>()
-            
-            for (i in 0 until jsonArray.length()) {
-                try {
-                    val jsonObject = jsonArray.getJSONObject(i)
-                    
-                    val name = jsonObject.getString("name")
-                    val date = jsonObject.getString("date")
-                    val summary = try {
-                        jsonObject.optString("summary", null).takeIf { it.isNotEmpty() }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Erro ao obter summary do item $i: ${e.message}")
-                        null
-                    }
-                    val wikipediaLink = try {
-                        jsonObject.optString("wikipediaLink", null).takeIf { it.isNotEmpty() }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Erro ao obter wikipediaLink do item $i: ${e.message}")
-                        null
-                    }
-                    
-                    
-                    val schedule = JsonSchedule(
-                        name = name,
-                        date = date,
-                        summary = summary,
-                        wikipediaLink = wikipediaLink
-                    )
-                    schedules.add(schedule)
-                    
-                } catch (e: Exception) {
-                    Log.e(TAG, "Erro ao processar item $i do JSON: ${e.message}")
-                    e.printStackTrace()
-                }
-            }
-            
-            
-            // Converter para Activities
+            val schedules = parseJsonSchedules(jsonContent)
             val activities = schedules.map { jsonSchedule ->
                 jsonSchedule.toActivity(java.time.LocalDate.now().year, calendarTitle, calendarColor)
             }
-            
-            // 1. Salvar no banco de dados primeiro!
+
             activityRepository.saveAllActivities(activities)
-            
-            // 2. Criar e salvar o calendário JSON depois
+
             val jsonCalendar = JsonCalendar(
                 id = UUID.randomUUID().toString(),
                 title = calendarTitle,
@@ -3928,21 +3976,16 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                 isVisible = true
             )
             jsonCalendarRepository.saveJsonCalendar(jsonCalendar)
-            
-            // Recarregar atividades para atualizar a UI
+
             loadActivitiesForCurrentMonth()
-            
-            // Atualizar agendamentos JSON para a data selecionada
             updateJsonCalendarActivitiesForSelectedDate()
-            
-            // Notificar widgets sobre a mudança
+
             viewModelScope.launch {
-                delay(500) // Aguardar 500ms para garantir que os dados foram persistidos
+                delay(500)
                 notifyWidgetsDataChanged()
             }
-            
         } catch (e: Exception) {
-            Log.e(TAG, "Erro ao processar conteúdo JSON", e)
+            Log.e(TAG, "Error processing inline JSON content", e)
         }
     }
 
@@ -3967,39 +4010,52 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     }
     
     /**
-     * Carrega os calendários JSON importados
+     * Observes imported JSON calendars together with persisted activities so any import, restore,
+     * or launcher/cloud sync immediately refreshes monthly grid holidays and selected-day sections.
      */
     private fun loadJsonCalendars() {
-        viewModelScope.launch {
-            jsonCalendarRepository.getAllJsonCalendars().collect { calendars ->
-                _uiState.update { it.copy(jsonCalendars = calendars) }
-                // Processar agendamentos JSON como holidays
-                viewModelScope.launch {
-                    processJsonHolidays(calendars)
+        jsonCalendarsJob?.cancel()
+        jsonCalendarsJob = viewModelScope.launch {
+            combine(
+                jsonCalendarRepository.getAllJsonCalendars(),
+                activityRepository.activities
+            ) { calendars, allActivities ->
+                calendars to allActivities
+            }.collect { (calendars, allActivities) ->
+                cachedAllJsonActivities = allActivities.filter {
+                    it.location?.startsWith(JSON_IMPORTED_LOCATION_PREFIX) == true
                 }
-                // Atualizar agendamentos JSON para a data selecionada
-                updateJsonCalendarActivitiesForSelectedDate()
+                val healed = healMissingPredefinedJsonCalendars(calendars, allActivities)
+                if (healed) {
+                    return@collect
+                }
+                _uiState.update { it.copy(jsonCalendars = calendars) }
+                processJsonHolidays(calendars, allActivities)
             }
         }
     }
-    
+
     /**
-     * Processa os calendários JSON e cria holidays para exibição no calendário
+     * Rebuilds the MM-dd lookup map for all visible imported JSON calendars and invalidates caches.
      */
-    private suspend fun processJsonHolidays(calendars: List<JsonCalendar>) {
+    private fun processJsonHolidays(
+        calendars: List<JsonCalendar>,
+        allActivities: List<Activity> = cachedAllJsonActivities
+    ) {
         val jsonHolidaysMap = mutableMapOf<String, MutableList<JsonHoliday>>()
-        
+        val monthDayFormatter = java.time.format.DateTimeFormatter.ofPattern("MM-dd")
+
         calendars.forEach { calendar ->
             if (calendar.isVisible) {
-                // Buscar TODAS as atividades deste calendário (não apenas do mês atual)
-                val calendarActivities = getAllJsonActivitiesForCalendar(calendar)
-                
-                // Converter atividades para JsonHoliday
+                val calendarActivities = allActivities.filter { activity ->
+                    belongsToJsonCalendar(activity, calendar, calendars)
+                }
+
                 calendarActivities.forEach { activity ->
                     try {
                         val activityDate = LocalDate.parse(activity.date)
-                        val monthDay = activityDate.format(java.time.format.DateTimeFormatter.ofPattern("MM-dd"))
-                        
+                        val monthDay = activityDate.format(monthDayFormatter)
+
                         val jsonHoliday = JsonHoliday(
                             id = activity.id,
                             name = activity.title,
@@ -4010,393 +4066,271 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                             calendarTitle = calendar.title,
                             calendarColor = calendar.color
                         )
-                        
+
                         jsonHolidaysMap.getOrPut(monthDay) { mutableListOf() }.add(jsonHoliday)
-                    } catch (e: Exception) {
-                        // Ignorar atividades com data inválida
+                    } catch (_: Exception) {
+                        // Skip activities with invalid dates
                     }
                 }
             }
         }
-        
+
+        clearCalendarCache()
         _uiState.update { it.copy(jsonHolidays = jsonHolidaysMap) }
+        updateJsonCalendarActivitiesForSelectedDate()
         updateAllDateDependentUI()
     }
-    
+
     /**
-     * Busca todas as atividades JSON de um calendário específico
-     * Esta função busca em TODAS as atividades, não apenas do mês atual
-     */
-    private suspend fun getAllJsonActivitiesForCalendar(calendar: JsonCalendar): List<Activity> {
-        return try {
-            // Buscar todas as atividades do repositório (não apenas do mês atual)
-            val allActivities = activityRepository.activities.first()
-            
-            // Filtrar apenas as atividades deste calendário JSON
-            allActivities.filter { activity ->
-                try {
-                    // Verificar se é uma atividade JSON importada
-                    val isJsonActivity = activity.location?.startsWith("JSON_IMPORTED_") == true
-                    
-                    if (!isJsonActivity) {
-                        return@filter false
-                    }
-                    
-                    // Comparar por título/location (preferencial) ou cor
-                    val matchesLocation = activity.location == "JSON_IMPORTED_${calendar.title}"
-                    val activityColorString = activity.categoryColor
-                    val calendarColorString = String.format("#%08X", calendar.color.toArgb())
-                    val matchesColor = activityColorString.equals(calendarColorString, ignoreCase = true)
-                    
-                    matchesLocation || matchesColor
-                } catch (e: Exception) {
-                    false
-                }
-            }
-        } catch (e: Exception) {
-            Log.e("CalendarViewModel", "Erro ao buscar atividades JSON para calendário ${calendar.title}", e)
-            emptyList()
-        }
-    }
-    
-    /**
-     * Atualiza os agendamentos JSON para a data selecionada
+     * Updates the imported JSON calendar sections displayed for the currently selected date.
      */
     private fun updateJsonCalendarActivitiesForSelectedDate() {
         val currentState = _uiState.value
         val selectedDate = currentState.selectedDate
-        val visibleJsonCalendars = currentState.jsonCalendars.filter { it.isVisible }
-        
+        val allCalendars = currentState.jsonCalendars
+        val visibleJsonCalendars = allCalendars.filter { it.isVisible }
+        val sourceActivities = if (cachedAllJsonActivities.isNotEmpty()) {
+            cachedAllJsonActivities
+        } else {
+            currentState.activities.filter { it.location?.startsWith(JSON_IMPORTED_LOCATION_PREFIX) == true }
+        }
+
         val jsonCalendarActivities = mutableMapOf<String, List<Activity>>()
-        
+
         visibleJsonCalendars.forEach { jsonCalendar ->
-            
-            // Filtrar atividades que pertencem a este calendário JSON
-            val calendarActivities = currentState.activities.filter { activity ->
-                // Verificar se a atividade pertence a este calendário JSON
-                val activityColor = try {
-                    Color(android.graphics.Color.parseColor(activity.categoryColor))
-                } catch (e: Exception) {
-                    Color.Blue
-                }
-                
+            val calendarActivities = sourceActivities.filter { activity ->
+                if (!activity.showInCalendar) return@filter false
+                if (!belongsToJsonCalendar(activity, jsonCalendar, allCalendars)) return@filter false
+
                 val activityDate = try {
                     LocalDate.parse(activity.date)
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     null
                 }
-                
-                val isJsonImported = activity.location?.startsWith("JSON_IMPORTED_") == true
-                val dateMatches = activityDate != null && 
-                                  activityDate.month == selectedDate.month && 
-                                  activityDate.dayOfMonth == selectedDate.dayOfMonth
-                val colorMatches = activityColor == jsonCalendar.color
-                
-                dateMatches && colorMatches && activity.showInCalendar && isJsonImported
+                activityDate != null &&
+                    activityDate.month == selectedDate.month &&
+                    activityDate.dayOfMonth == selectedDate.dayOfMonth
             }
-            
-            
+
             if (calendarActivities.isNotEmpty()) {
                 jsonCalendarActivities[jsonCalendar.id] = calendarActivities
             }
         }
-        
-        
-        _uiState.update { 
-            it.copy(jsonCalendarActivitiesForSelectedDate = jsonCalendarActivities) 
+
+        _uiState.update {
+            it.copy(jsonCalendarActivitiesForSelectedDate = jsonCalendarActivities)
         }
     }
-    
+
     /**
-     * Atualiza a visibilidade de um calendário JSON
+     * Updates visibility of an imported JSON calendar and refreshes cached calendar days.
      */
     fun toggleJsonCalendarVisibility(calendarId: String, isVisible: Boolean) {
         viewModelScope.launch {
             jsonCalendarRepository.updateJsonCalendarVisibility(calendarId, isVisible)
-            // Atualizar diretamente o estado local e reprocessar holidays
             val currentCalendars = _uiState.value.jsonCalendars.map { calendar ->
                 if (calendar.id == calendarId) calendar.copy(isVisible = isVisible) else calendar
             }
             _uiState.update { it.copy(jsonCalendars = currentCalendars) }
-            // Limpar holidays existentes e reprocessar apenas os visíveis
-            _uiState.update { it.copy(jsonHolidays = emptyMap()) }
-            viewModelScope.launch { processJsonHolidays(currentCalendars) }
-            updateJsonCalendarActivitiesForSelectedDate()
-            // Atualizar o calendário mensal para refletir as mudanças
-            updateAllDateDependentUI()
+            processJsonHolidays(currentCalendars, cachedAllJsonActivities)
         }
     }
-    
+
     /**
-     * Remove um calendário JSON
+     * Removes an imported JSON calendar from UI state and repository.
      */
     fun removeJsonCalendar(calendarId: String) {
         viewModelScope.launch {
             jsonCalendarRepository.removeJsonCalendar(calendarId)
-            // Atualizar diretamente o estado local e reprocessar holidays
             val currentCalendars = _uiState.value.jsonCalendars.filter { it.id != calendarId }
             _uiState.update { it.copy(jsonCalendars = currentCalendars) }
-            // Limpar holidays existentes e reprocessar apenas os visíveis
-            _uiState.update { it.copy(jsonHolidays = emptyMap()) }
-            viewModelScope.launch { processJsonHolidays(currentCalendars) }
-            updateJsonCalendarActivitiesForSelectedDate()
-            // Atualizar o calendário mensal para refletir as mudanças
-            updateAllDateDependentUI()
+            processJsonHolidays(currentCalendars, cachedAllJsonActivities)
         }
     }
-    
+
     /**
-     * Mostra informações de um agendamento JSON
+     * Shows detail dialog for an imported JSON schedule item.
      */
     fun showJsonHolidayInfo(jsonHoliday: JsonHoliday) {
         _uiState.update { it.copy(jsonHolidayInfoToShow = jsonHoliday) }
     }
-    
+
     /**
-     * Esconde informações do agendamento JSON
+     * Hides detail dialog for an imported JSON schedule item.
      */
     fun hideJsonHolidayInfo() {
         _uiState.update { it.copy(jsonHolidayInfoToShow = null) }
     }
 
     /**
-     * Remove atividades JSON antigas que não têm o campo location marcado corretamente
+     * Removes legacy untagged JSON activities whose location was not marked with JSON_IMPORTED_.
      */
     suspend fun cleanupOldJsonActivities() {
         try {
             val allActivities = activityRepository.activities.firstOrNull() ?: emptyList()
             val jsonCalendars = jsonCalendarRepository.getAllJsonCalendars().firstOrNull() ?: emptyList()
-            
-            // Identificar atividades que são JSON mas não têm location marcado
+
             val oldJsonActivities = allActivities.filter { activity ->
-                // Verificar se é uma atividade JSON baseada na cor e título
-                jsonCalendars.any { jsonCalendar ->
-                    val calendarColorString = String.format("#%08X", jsonCalendar.color.toArgb())
-                    activity.categoryColor == calendarColorString &&
-                    activity.location?.startsWith("JSON_IMPORTED_") != true
+                !activity.isFromGoogle &&
+                    activity.location?.startsWith(JSON_IMPORTED_LOCATION_PREFIX) != true &&
+                    jsonCalendars.any { jsonCalendar ->
+                        val calendarColorString = String.format("#%08X", jsonCalendar.color.toArgb())
+                        activity.categoryColor == calendarColorString
+                    }
+            }
+
+            if (oldJsonActivities.isNotEmpty()) {
+                oldJsonActivities.forEach { activity ->
+                    activityRepository.deleteActivity(activity.id)
+                }
+                loadActivitiesForCurrentMonth()
+            }
+        } catch (e: Exception) {
+            Log.e("CalendarViewModel", "Error cleaning up legacy JSON activities", e)
+        }
+    }
+
+    private data class PredefinedJsonCalendarSpec(
+        val id: String,
+        val rawResourceName: String,
+        val fileName: String,
+        val titleResId: Int,
+        val color: Color
+    )
+
+    private val predefinedCalendarSpecs = listOf(
+        PredefinedJsonCalendarSpec(
+            id = "PREDEFINED_MILITARY_HOLIDAYS",
+            rawResourceName = "military_holidays",
+            fileName = "military_holidays.json",
+            titleResId = R.string.military_holidays,
+            color = Color(0xFF2E7D32)
+        ),
+        PredefinedJsonCalendarSpec(
+            id = "PREDEFINED_SAINTS",
+            rawResourceName = "saints_data",
+            fileName = "saints_data.json",
+            titleResId = R.string.catholic_saint_days,
+            color = Color(0xFFFFA000)
+        ),
+        PredefinedJsonCalendarSpec(
+            id = "PREDEFINED_PROFESSIONAL_DAYS",
+            rawResourceName = "professional_days",
+            fileName = "professional_days.json",
+            titleResId = R.string.professional_days,
+            color = Color(0xFF1976D2)
+        )
+    )
+
+    /**
+     * Automatically re-populates predefined imported calendars if metadata exists in DataStore
+     * while their activities were lost from Proto storage by an older non-atomic sync build.
+     */
+    private suspend fun healMissingPredefinedJsonCalendars(
+        calendars: List<JsonCalendar>,
+        allActivities: List<Activity>
+    ): Boolean {
+        return predefinedHealMutex.withLock {
+            var healedAny = false
+            for (calendar in calendars) {
+                val spec = predefinedCalendarSpecs.find { it.id == calendar.id } ?: continue
+                if (calendar.id in attemptedPredefinedHeals) continue
+
+                val hasActivities = allActivities.any { activity ->
+                    belongsToJsonCalendar(activity, calendar, calendars)
+                }
+                if (!hasActivities) {
+                    attemptedPredefinedHeals.add(calendar.id)
+                    val inserted = seedPredefinedCalendarActivities(
+                        spec = spec,
+                        calendarTitle = calendar.title,
+                        calendarColor = calendar.color
+                    )
+                    if (inserted) {
+                        healedAny = true
+                    }
                 }
             }
-            
-            
-            // Remover atividades JSON antigas
-            oldJsonActivities.forEach { activity ->
-                activityRepository.deleteActivity(activity.id)
+            healedAny
+        }
+    }
+
+    private suspend fun seedPredefinedCalendarActivities(
+        spec: PredefinedJsonCalendarSpec,
+        calendarTitle: String,
+        calendarColor: Color
+    ): Boolean {
+        return try {
+            val context = getApplication<Application>()
+            val rawId = context.resources.getIdentifier(spec.rawResourceName, "raw", context.packageName)
+            if (rawId == 0) {
+                Log.e(TAG, "Missing raw/${spec.rawResourceName} resource")
+                return false
             }
-            
-            // Recarregar dados após limpeza
-            loadActivitiesForCurrentMonth()
-            loadJsonCalendars()
-            
+            val jsonString = context.resources.openRawResource(rawId).use { it.bufferedReader().readText() }
+            val schedules = parseJsonSchedules(jsonString)
+            val activities = schedules.map { jsonSchedule ->
+                jsonSchedule.toActivity(LocalDate.now().year, calendarTitle, calendarColor)
+            }
+            if (activities.isEmpty()) return false
+            activityRepository.saveAllActivities(activities)
+            true
         } catch (e: Exception) {
-            Log.e("CalendarViewModel", "Erro ao limpar atividades JSON antigas", e)
+            Log.e(TAG, "Error seeding predefined JSON calendar ${spec.id}", e)
+            false
+        }
+    }
+
+    private fun launchImportPredefinedCalendar(spec: PredefinedJsonCalendarSpec) {
+        viewModelScope.launch {
+            try {
+                val calendars = jsonCalendarRepository.getAllJsonCalendars().first()
+                val existing = calendars.find { it.id == spec.id }
+                val allActivities = activityRepository.activities.first()
+
+                if (existing != null) {
+                    val hasActivities = allActivities.any { belongsToJsonCalendar(it, existing, calendars) }
+                    if (hasActivities) return@launch
+                    seedPredefinedCalendarActivities(spec, existing.title, existing.color)
+                    loadActivitiesForCurrentMonth()
+                    return@launch
+                }
+
+                val calendarTitle = getApplication<Application>().getString(spec.titleResId)
+                val inserted = seedPredefinedCalendarActivities(spec, calendarTitle, spec.color)
+                if (!inserted) return@launch
+
+                val jsonCalendar = JsonCalendar(
+                    id = spec.id,
+                    title = calendarTitle,
+                    color = spec.color,
+                    fileName = spec.fileName,
+                    importDate = System.currentTimeMillis(),
+                    isVisible = true
+                )
+                jsonCalendarRepository.saveJsonCalendar(jsonCalendar)
+
+                loadActivitiesForCurrentMonth()
+                viewModelScope.launch {
+                    delay(500)
+                    notifyWidgetsDataChanged()
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error importing predefined JSON calendar ${spec.id}", e)
+            }
         }
     }
 
     fun importPredefinedMilitaryCalendar() {
-        viewModelScope.launch {
-            try {
-                val alreadyImported = jsonCalendarRepository.getAllJsonCalendars().first().any { it.id == "PREDEFINED_MILITARY_HOLIDAYS" }
-                if (alreadyImported) return@launch
-                
-                val context = getApplication<Application>()
-                val rawId = context.resources.getIdentifier("military_holidays", "raw", context.packageName)
-                if (rawId == 0) {
-                    Log.e(TAG, "Recurso raw/military_holidays não encontrado")
-                    return@launch
-                }
-                val inputStream = context.resources.openRawResource(rawId)
-                val jsonString = inputStream.use { it.bufferedReader().readText() }
-                
-                val calendarTitle = getApplication<Application>().getString(R.string.military_holidays)
-                val calendarColor = androidx.compose.ui.graphics.Color(0xFF2E7D32)
-                
-                val jsonArray = JSONArray(jsonString)
-                val schedules = mutableListOf<JsonSchedule>()
-                for (i in 0 until jsonArray.length()) {
-                    val jsonObject = jsonArray.getJSONObject(i)
-                    val name = jsonObject.getString("name")
-                    val date = jsonObject.getString("date")
-                    val summary = try {
-                        jsonObject.optString("summary", null).takeIf { it.isNotEmpty() }
-                    } catch (e: Exception) {
-                        null
-                    }
-                    val wikipediaLink = try {
-                        jsonObject.optString("wikipediaLink", null).takeIf { it.isNotEmpty() }
-                    } catch (e: Exception) {
-                        null
-                    }
-                    schedules.add(JsonSchedule(name, date, summary, wikipediaLink))
-                }
-                
-                val activities = schedules.map { jsonSchedule ->
-                    jsonSchedule.toActivity(java.time.LocalDate.now().year, calendarTitle, calendarColor)
-                }
-                
-                // 1. Salvar no banco de dados primeiro!
-                activityRepository.saveAllActivities(activities)
-                
-                // 2. Salvar o calendário depois
-                val jsonCalendar = JsonCalendar(
-                    id = "PREDEFINED_MILITARY_HOLIDAYS",
-                    title = calendarTitle,
-                    color = calendarColor,
-                    fileName = "military_holidays.json",
-                    importDate = System.currentTimeMillis(),
-                    isVisible = true
-                )
-                jsonCalendarRepository.saveJsonCalendar(jsonCalendar)
-                
-                // Recarregar atividades para atualizar a UI
-                loadActivitiesForCurrentMonth()
-                updateJsonCalendarActivitiesForSelectedDate()
-                
-                viewModelScope.launch {
-                    delay(500)
-                    notifyWidgetsDataChanged()
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Erro ao importar feriados militares predefinidos", e)
-            }
-        }
+        launchImportPredefinedCalendar(predefinedCalendarSpecs[0])
     }
 
     fun importPredefinedSaintsCalendar() {
-        viewModelScope.launch {
-            try {
-                val alreadyImported = jsonCalendarRepository.getAllJsonCalendars().first().any { it.id == "PREDEFINED_SAINTS" }
-                if (alreadyImported) return@launch
-                
-                val context = getApplication<Application>()
-                val rawId = context.resources.getIdentifier("saints_data", "raw", context.packageName)
-                if (rawId == 0) {
-                    Log.e(TAG, "Recurso raw/saints_data não encontrado")
-                    return@launch
-                }
-                val inputStream = context.resources.openRawResource(rawId)
-                val jsonString = inputStream.use { it.bufferedReader().readText() }
-                
-                val calendarTitle = getApplication<Application>().getString(R.string.catholic_saint_days)
-                val calendarColor = androidx.compose.ui.graphics.Color(0xFFFFA000)
-                
-                val jsonArray = JSONArray(jsonString)
-                val schedules = mutableListOf<JsonSchedule>()
-                for (i in 0 until jsonArray.length()) {
-                    val jsonObject = jsonArray.getJSONObject(i)
-                    val name = jsonObject.getString("name")
-                    val date = jsonObject.getString("date")
-                    val summary = try {
-                        jsonObject.optString("summary", null).takeIf { it.isNotEmpty() }
-                    } catch (e: Exception) {
-                        null
-                    }
-                    val wikipediaLink = try {
-                        jsonObject.optString("wikipediaLink", null).takeIf { it.isNotEmpty() }
-                    } catch (e: Exception) {
-                        null
-                    }
-                    schedules.add(JsonSchedule(name, date, summary, wikipediaLink))
-                }
-                
-                val activities = schedules.map { jsonSchedule ->
-                    jsonSchedule.toActivity(java.time.LocalDate.now().year, calendarTitle, calendarColor)
-                }
-                
-                // 1. Salvar no banco de dados primeiro!
-                activityRepository.saveAllActivities(activities)
-                
-                // 2. Salvar o calendário depois
-                val jsonCalendar = JsonCalendar(
-                    id = "PREDEFINED_SAINTS",
-                    title = calendarTitle,
-                    color = calendarColor,
-                    fileName = "saints_data.json",
-                    importDate = System.currentTimeMillis(),
-                    isVisible = true
-                )
-                jsonCalendarRepository.saveJsonCalendar(jsonCalendar)
-                
-                // Recarregar atividades para atualizar a UI
-                loadActivitiesForCurrentMonth()
-                updateJsonCalendarActivitiesForSelectedDate()
-                
-                viewModelScope.launch {
-                    delay(500)
-                    notifyWidgetsDataChanged()
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Erro ao importar santos católicos predefinidos", e)
-            }
-        }
+        launchImportPredefinedCalendar(predefinedCalendarSpecs[1])
     }
 
     fun importPredefinedProfessionalDaysCalendar() {
-        viewModelScope.launch {
-            try {
-                val alreadyImported = jsonCalendarRepository.getAllJsonCalendars().first().any { it.id == "PREDEFINED_PROFESSIONAL_DAYS" }
-                if (alreadyImported) return@launch
-                
-                val context = getApplication<Application>()
-                val rawId = context.resources.getIdentifier("professional_days", "raw", context.packageName)
-                if (rawId == 0) {
-                    Log.e(TAG, "Recurso raw/professional_days não encontrado")
-                    return@launch
-                }
-                val inputStream = context.resources.openRawResource(rawId)
-                val jsonString = inputStream.use { it.bufferedReader().readText() }
-                
-                val calendarTitle = getApplication<Application>().getString(R.string.professional_days)
-                val calendarColor = androidx.compose.ui.graphics.Color(0xFF1976D2)
-                
-                val jsonArray = JSONArray(jsonString)
-                val schedules = mutableListOf<JsonSchedule>()
-                for (i in 0 until jsonArray.length()) {
-                    val jsonObject = jsonArray.getJSONObject(i)
-                    val name = jsonObject.getString("name")
-                    val date = jsonObject.getString("date")
-                    val summary = try {
-                        jsonObject.optString("summary", null).takeIf { it.isNotEmpty() }
-                    } catch (e: Exception) {
-                        null
-                    }
-                    val wikipediaLink = try {
-                        jsonObject.optString("wikipediaLink", null).takeIf { it.isNotEmpty() }
-                    } catch (e: Exception) {
-                        null
-                    }
-                    schedules.add(JsonSchedule(name, date, summary, wikipediaLink))
-                }
-                
-                val activities = schedules.map { jsonSchedule ->
-                    jsonSchedule.toActivity(java.time.LocalDate.now().year, calendarTitle, calendarColor)
-                }
-                
-                // 1. Salvar no banco de dados primeiro!
-                activityRepository.saveAllActivities(activities)
-                
-                // 2. Salvar o calendário depois
-                val jsonCalendar = JsonCalendar(
-                    id = "PREDEFINED_PROFESSIONAL_DAYS",
-                    title = calendarTitle,
-                    color = calendarColor,
-                    fileName = "professional_days.json",
-                    importDate = System.currentTimeMillis(),
-                    isVisible = true
-                )
-                jsonCalendarRepository.saveJsonCalendar(jsonCalendar)
-                
-                // Recarregar atividades para atualizar a UI
-                loadActivitiesForCurrentMonth()
-                updateJsonCalendarActivitiesForSelectedDate()
-                
-                viewModelScope.launch {
-                    delay(500)
-                    notifyWidgetsDataChanged()
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Erro ao importar datas profissionais predefinidas", e)
-            }
-        }
+        launchImportPredefinedCalendar(predefinedCalendarSpecs[2])
     }
 
     // ===== GEMINI ASSISTANT FUNCTIONS =====
@@ -4548,7 +4482,6 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         // Agenda via WorkManager para garantir execução mesmo se o usuário fechar o app e tirá-lo dos recentes
         val workData = androidx.work.Data.Builder()
             .putString(com.mss.thebigcalendar.worker.GeminiSchedulerWorker.KEY_PROMPT, prompt)
-            .putString(com.mss.thebigcalendar.worker.GeminiSchedulerWorker.KEY_API_KEY, apiKey)
             .putString(com.mss.thebigcalendar.worker.GeminiSchedulerWorker.KEY_MODEL, _uiState.value.geminiModel)
             .build()
 
@@ -4739,6 +4672,10 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                         removeRecurringInstances(target)
                     }
 
+                    if (updated.isFromGoogle) {
+                        updateGoogleCalendarEvent(updated)
+                    }
+
                     activityRepository.saveActivity(updated)
                     if (updated.notificationSettings.isEnabled) {
                         notificationService.cancelActivityNotifications(target)
@@ -4791,6 +4728,9 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                     notificationService.cancelActivityNotifications(target)
                     deletedActivityRepository.addDeletedActivity(target)
                     activityRepository.deleteActivity(target.id)
+                    if (target.isFromGoogle) {
+                        deleteFromGoogleCalendar(target)
+                    }
 
                     withContext(Dispatchers.Main) {
                         _uiState.update {
@@ -4835,9 +4775,44 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                     }
 
                 if (target != null) {
-                    val completed = target.copy(isCompleted = true, lastModified = System.currentTimeMillis())
-                    completedActivityRepository.addCompletedActivity(completed)
-                    activityRepository.saveActivity(completed)
+                    val now = System.currentTimeMillis()
+                    val completedForUndo = if (recurrenceService.isRecurring(target)) {
+                        val isHourly = target.recurrenceRule?.removePrefix("RRULE:")?.startsWith("FREQ=HOURLY", ignoreCase = true) == true
+                        val syntheticInstanceId = if (isHourly) {
+                            RecurrenceIdParser.buildInstanceId(target.id, target.date, target.startTime ?: LocalTime.of(0, 0))
+                        } else {
+                            RecurrenceIdParser.buildInstanceId(target.id, target.date)
+                        }
+                        val completedInstance = target.copy(
+                            id = syntheticInstanceId,
+                            isCompleted = true,
+                            showInCalendar = false,
+                            lastModified = now
+                        )
+                        completedActivityRepository.addCompletedActivity(completedInstance)
+                        val updatedBase = if (isHourly) {
+                            target.copy(
+                                excludedInstances = (target.excludedInstances + syntheticInstanceId).distinct(),
+                                lastModified = now
+                            )
+                        } else {
+                            target.copy(
+                                excludedDates = (target.excludedDates + target.date).distinct(),
+                                lastModified = now
+                            )
+                        }
+                        activityRepository.saveActivity(updatedBase)
+                        completedInstance
+                    } else {
+                        val completed = target.copy(
+                            isCompleted = true,
+                            showInCalendar = false,
+                            lastModified = now
+                        )
+                        completedActivityRepository.addCompletedActivity(completed)
+                        activityRepository.deleteActivity(target.id)
+                        completed
+                    }
                     notificationService.cancelActivityNotifications(target)
 
                     withContext(Dispatchers.Main) {
@@ -4845,7 +4820,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                             it.copy(
                                 isGeminiProcessing = false,
                                 geminiLastResult = command,
-                                geminiLastActivity = completed,
+                                geminiLastActivity = completedForUndo,
                                 geminiPreviousActivity = target,
                                 canUndoGeminiAction = true,
                                 geminiErrorMessage = null,
@@ -4922,8 +4897,9 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                 }
                 GeminiAction.COMPLETE -> {
                     if (previousActivity != null) {
-                        completedActivityRepository.removeCompletedActivity(previousActivity.id)
-                        val reopened = previousActivity.copy(isCompleted = false)
+                        val completedIdToRemove = lastActivity?.id ?: previousActivity.id
+                        completedActivityRepository.removeCompletedActivity(completedIdToRemove)
+                        val reopened = previousActivity.copy(isCompleted = false, lastModified = System.currentTimeMillis())
                         activityRepository.saveActivity(reopened)
                     }
                 }

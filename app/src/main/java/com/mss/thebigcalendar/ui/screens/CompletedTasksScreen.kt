@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Cake
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
@@ -63,6 +64,7 @@ fun CompletedTasksScreen(
     completedActivities: List<Activity> = emptyList(),
     onBackPressedDispatcher: OnBackPressedDispatcher? = null,
     onDeleteCompletedActivity: (String) -> Unit = {},
+    onRevertCompletedActivity: (String) -> Unit = {},
     modifier: Modifier = Modifier,
     unfixHeadersOnScroll: Boolean = false
 ) {
@@ -261,6 +263,7 @@ fun CompletedTasksScreen(
                     items(filteredActivities) { activity ->
                         CompletedTaskItem(
                             activity = activity,
+                            onRevertClick = { onRevertCompletedActivity(activity.id) },
                             onDeleteClick = { onDeleteCompletedActivity(activity.id) }
                         )
                     }
@@ -273,6 +276,7 @@ fun CompletedTasksScreen(
 @Composable
 private fun CompletedTaskItem(
     activity: Activity,
+    onRevertClick: () -> Unit = {},
     onDeleteClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -352,6 +356,18 @@ private fun CompletedTaskItem(
                 }
             }
             
+            // Revert completion action
+            IconButton(
+                onClick = onRevertClick
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Undo,
+                    contentDescription = stringResource(id = R.string.revert_completion),
+                    modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+
             // Botão de exclusão permanente
             IconButton(
                 onClick = onDeleteClick

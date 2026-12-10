@@ -178,6 +178,10 @@ data class CalendarUiState(
     val isCrashlyticsEnabled: Boolean = false,
     val hasSeenMainOnboarding: Boolean = false,
     val syncedDevices: List<SyncedDevice> = emptyList(),
+    val isLauncherSyncEnabled: Boolean = true,
+    val syncLauncherToGoogle: Boolean = false,
+    val isLauncherInstalled: Boolean = false,
+    val isSyncingLauncher: Boolean = false,
     val isEncryptionEnabled: Boolean = false,
     val encryptionPassword: String = "",
     val showDecryptionDialog: Boolean = false,
@@ -210,7 +214,11 @@ data class CalendarUiState(
     val activeAiPrintTemplate: CalendarAiTemplateSpec? = null,
     val aiPrintLastReplyMessage: String? = null,
     val aiPrintErrorMessage: String? = null,
-    val aiPrintErrorDetails: String? = null
+    val aiPrintErrorDetails: String? = null,
+
+    // App Update State
+    val isBetaTester: Boolean = com.mss.thebigcalendar.BuildConfig.IS_BETA_BUILD,
+    val showUpdateDialog: Boolean = false
 )
 
 data class SyncedDevice(

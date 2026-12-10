@@ -58,7 +58,7 @@ private fun slideAnimation(isAnimating: Boolean, animationDirection: Float): Ani
         rotationY = 0f,
         rotationZ = 0f,
         alpha = alpha,
-        shadowElevation = if (isAnimating) 6f else 2f
+        shadowElevation = 0f
     )
 }
 
@@ -100,7 +100,7 @@ private fun revealAnimation(isAnimating: Boolean, animationDirection: Float): An
         rotationY = 0f,
         rotationZ = rotationZ,
         alpha = alpha,
-        shadowElevation = if (isAnimating) 12f else 2f
+        shadowElevation = 0f
     )
 }
 
@@ -124,7 +124,7 @@ private fun fadeAnimation(isAnimating: Boolean, animationDirection: Float): Anim
         rotationY = 0f,
         rotationZ = 0f,
         alpha = alpha,
-        shadowElevation = if (isAnimating) 4f else 2f
+        shadowElevation = 0f
     )
 }
 
@@ -157,7 +157,7 @@ private fun scaleAnimation(isAnimating: Boolean, animationDirection: Float): Ani
         rotationY = 0f,
         rotationZ = 0f,
         alpha = alpha,
-        shadowElevation = if (isAnimating) 8f else 2f
+        shadowElevation = 0f
     )
 }
 
@@ -199,7 +199,7 @@ private fun rotationAnimation(isAnimating: Boolean, animationDirection: Float): 
         rotationY = rotationY,
         rotationZ = 0f,
         alpha = alpha,
-        shadowElevation = if (isAnimating) 10f else 2f
+        shadowElevation = 0f
     )
 }
 
@@ -232,7 +232,7 @@ private fun bounceAnimation(isAnimating: Boolean, animationDirection: Float): An
         rotationY = 0f,
         rotationZ = 0f,
         alpha = alpha,
-        shadowElevation = if (isAnimating) 15f else 2f
+        shadowElevation = 0f
     )
 }
 
@@ -247,7 +247,7 @@ private fun noAnimation(): AnimationValues {
         rotationY = 0f,
         rotationZ = 0f,
         alpha = 1f,
-        shadowElevation = 2f
+        shadowElevation = 0f
     )
 }
 

@@ -90,7 +90,8 @@ class GeminiPrintService {
 
                 attemptsLog.add("POST v1beta/models/$currentModel$fallbackSuffix")
                 val (code, body) = tryPostGenerateContent(
-                    "https://generativelanguage.googleapis.com/v1beta/models/$currentModel:generateContent?key=$cleanApiKey",
+                    "https://generativelanguage.googleapis.com/v1beta/models/$currentModel:generateContent",
+                    cleanApiKey,
                     jsonRequestBody
                 )
                 lastCode = code
@@ -130,7 +131,8 @@ class GeminiPrintService {
                     Log.w(TAG, "Tentando payload sem response_mime_type para $currentModel...")
                     attemptsLog.add("POST v1beta/models/$currentModel (sem response_mime_type)")
                     val retry = tryPostGenerateContent(
-                        "https://generativelanguage.googleapis.com/v1beta/models/$currentModel:generateContent?key=$cleanApiKey",
+                        "https://generativelanguage.googleapis.com/v1beta/models/$currentModel:generateContent",
+                        cleanApiKey,
                         textRequestBody
                     )
                     lastCode = retry.first
@@ -146,7 +148,8 @@ class GeminiPrintService {
                 if (code == 404) {
                     attemptsLog.add("POST v1/models/$currentModel")
                     val v1Result = tryPostGenerateContent(
-                        "https://generativelanguage.googleapis.com/v1/models/$currentModel:generateContent?key=$cleanApiKey",
+                        "https://generativelanguage.googleapis.com/v1/models/$currentModel:generateContent",
+                        cleanApiKey,
                         jsonRequestBody
                     )
                     lastCode = v1Result.first
@@ -422,13 +425,14 @@ Retorne EXCLUSIVAMENTE um objeto JSON no seguinte formato:
         }
     }
 
-    private fun tryPostGenerateContent(endpointUrl: String, requestBody: String): Pair<Int, String> {
+    private fun tryPostGenerateContent(endpointUrl: String, apiKey: String, requestBody: String): Pair<Int, String> {
         return try {
             val url = URL(endpointUrl)
             val connection = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 setRequestProperty("Accept", "application/json")
+                setRequestProperty("x-goog-api-key", apiKey)
                 doOutput = true
                 connectTimeout = 15000
                 readTimeout = 40000

@@ -89,7 +89,8 @@ class GeminiService {
                 // 1. Tentar com v1beta e formato JSON estrito
                 attemptsLog.add("POST v1beta/models/$currentModel$fallbackSuffix")
                 val (code, body) = tryPostGenerateContent(
-                    "https://generativelanguage.googleapis.com/v1beta/models/$currentModel:generateContent?key=$cleanApiKey",
+                    "https://generativelanguage.googleapis.com/v1beta/models/$currentModel:generateContent",
+                    cleanApiKey,
                     jsonRequestBody
                 )
                 lastCode = code
@@ -146,7 +147,8 @@ class GeminiService {
                     Log.w(TAG, "Tentando payload sem response_mime_type para $currentModel...")
                     attemptsLog.add("POST v1beta/models/$currentModel (sem response_mime_type)")
                     val retry = tryPostGenerateContent(
-                        "https://generativelanguage.googleapis.com/v1beta/models/$currentModel:generateContent?key=$cleanApiKey",
+                        "https://generativelanguage.googleapis.com/v1beta/models/$currentModel:generateContent",
+                        cleanApiKey,
                         textRequestBody
                     )
                     lastCode = retry.first
@@ -167,7 +169,8 @@ class GeminiService {
                     Log.w(TAG, "Tentando endpoint v1 para $currentModel...")
                     attemptsLog.add("POST v1/models/$currentModel")
                     val v1Result = tryPostGenerateContent(
-                        "https://generativelanguage.googleapis.com/v1/models/$currentModel:generateContent?key=$cleanApiKey",
+                        "https://generativelanguage.googleapis.com/v1/models/$currentModel:generateContent",
+                        cleanApiKey,
                         jsonRequestBody
                     )
                     lastCode = v1Result.first
@@ -213,7 +216,8 @@ class GeminiService {
                 Log.i(TAG, "Tentando modelo dinâmico: $dynModel ($ver)...")
                 attemptsLog.add("POST $ver/models/$dynModel (descoberto dinamicamente)")
                 val retry = tryPostGenerateContent(
-                    "https://generativelanguage.googleapis.com/$ver/models/$dynModel:generateContent?key=$cleanApiKey",
+                    "https://generativelanguage.googleapis.com/$ver/models/$dynModel:generateContent",
+                    cleanApiKey,
                     jsonRequestBody
                 )
                 lastCode = retry.first
@@ -279,6 +283,7 @@ class GeminiService {
 
     private fun tryPostGenerateContent(
         endpointUrl: String,
+        apiKey: String,
         requestBody: String
     ): Pair<Int, String> {
         return try {
@@ -287,6 +292,7 @@ class GeminiService {
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 setRequestProperty("Accept", "application/json")
+                setRequestProperty("x-goog-api-key", apiKey)
                 doOutput = true
                 connectTimeout = 15000
                 readTimeout = 30000
@@ -305,7 +311,7 @@ class GeminiService {
             }
             Pair(responseCode, responseBody)
         } catch (e: java.net.SocketTimeoutException) {
-            Log.w(TAG, "Timeout em tryPostGenerateContent para $endpointUrl: ${e.message}")
+            Log.w(TAG, "Timeout in tryPostGenerateContent: ${e.message}")
             Pair(-1, "TIMEOUT:${e.message ?: "Read timed out"}")
         } catch (e: java.net.UnknownHostException) {
             Log.w(TAG, "Sem DNS/Internet em tryPostGenerateContent: ${e.message}")
@@ -314,7 +320,7 @@ class GeminiService {
             Log.w(TAG, "Falha de conexão em tryPostGenerateContent: ${e.message}")
             Pair(-1, "CONNECTION_FAILED:${e.message ?: "Falha ao conectar"}")
         } catch (e: Exception) {
-            Log.w(TAG, "Exceção em tryPostGenerateContent para $endpointUrl", e)
+            Log.w(TAG, "Exception in tryPostGenerateContent", e)
             Pair(-1, "NETWORK_ERROR:${e.message ?: "Erro desconhecido"}")
         }
     }
@@ -324,10 +330,11 @@ class GeminiService {
         val versions = listOf("v1beta", "v1")
         for (ver in versions) {
             try {
-                val url = URL("https://generativelanguage.googleapis.com/$ver/models?key=$apiKey")
+                val url = URL("https://generativelanguage.googleapis.com/$ver/models")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     setRequestProperty("Accept", "application/json")
+                    setRequestProperty("x-goog-api-key", apiKey)
                     connectTimeout = 12000
                     readTimeout = 15000
                 }

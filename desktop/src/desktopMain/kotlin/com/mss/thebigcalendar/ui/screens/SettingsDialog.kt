@@ -37,7 +37,9 @@ fun SettingsDialog(
     isSyncing: Boolean,
     onManualSync: () -> Unit,
     isEncryptionEnabled: Boolean,
-    onEncryptionToggle: (Boolean, String) -> Unit
+    onEncryptionToggle: (Boolean, String) -> Unit,
+    showMoonPhases: Boolean = false,
+    onShowMoonPhasesChange: (Boolean) -> Unit = {}
 ) {
     if (!show) return
 
@@ -136,7 +138,9 @@ fun SettingsDialog(
                         "Visualização" -> {
                             TabVisualizacaoContent(
                                 welcomeName = welcomeName,
-                                onWelcomeNameChange = onWelcomeNameChange
+                                onWelcomeNameChange = onWelcomeNameChange,
+                                showMoonPhases = showMoonPhases,
+                                onShowMoonPhasesChange = onShowMoonPhasesChange
                             )
                         }
                         "Sincronização" -> {
@@ -251,7 +255,9 @@ private fun TabGeralContent(
 @Composable
 private fun TabVisualizacaoContent(
     welcomeName: String,
-    onWelcomeNameChange: (String) -> Unit
+    onWelcomeNameChange: (String) -> Unit,
+    showMoonPhases: Boolean,
+    onShowMoonPhasesChange: (Boolean) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Personalização da Visualização", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -269,23 +275,10 @@ private fun TabVisualizacaoContent(
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Ocultar dias de outros meses", style = MaterialTheme.typography.bodyLarge)
-                Text("Não exibe os dias de preenchimento na grade mensal", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            var hideOtherMonths by remember { mutableStateOf(false) }
-            Switch(checked = hideOtherMonths, onCheckedChange = { hideOtherMonths = it })
-        }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
                 Text("Mostrar fases da lua", style = MaterialTheme.typography.bodyLarge)
                 Text("Exibe a fase lunar correspondente em cada dia", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            var showMoon by remember { mutableStateOf(false) }
-            Switch(checked = showMoon, onCheckedChange = { showMoon = it })
+            Switch(checked = showMoonPhases, onCheckedChange = onShowMoonPhasesChange)
         }
     }
 }
@@ -298,7 +291,9 @@ private fun TabSincronizacaoContent(
     isSyncing: Boolean,
     onManualSync: () -> Unit,
     isEncryptionEnabled: Boolean,
-    onEncryptionToggle: (Boolean, String) -> Unit
+    onEncryptionToggle: (Boolean, String) -> Unit,
+    showMoonPhases: Boolean = false,
+    onShowMoonPhasesChange: (Boolean) -> Unit = {}
 ) {
     var showPasswordSetupDialog by remember { mutableStateOf(false) }
     var showDisableConfirmationDialog by remember { mutableStateOf(false) }

@@ -5,12 +5,39 @@ import java.util.Properties
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
-    // CORREÇÃO: Este plugin é agora OBRIGATÓRIO com as versões recentes do Kotlin/Compose.
+    // Required with recent Kotlin/Compose versions
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.protobuf)
-    id("com.google.gms.google-services")
-    alias(libs.plugins.firebase.crashlytics)
 }
+
+val gitCommitSha: String = providers.environmentVariable("GITHUB_SHA").orNull?.ifBlank { null } ?: runCatching {
+    providers.exec {
+        commandLine("git", "rev-parse", "HEAD")
+    }.standardOutput.asText.get().trim()
+}.getOrDefault("")
+
+val gitBranchName: String = providers.environmentVariable("GITHUB_REF_NAME").orNull?.ifBlank { null } ?: runCatching {
+    providers.exec {
+        commandLine("git", "rev-parse", "--abbrev-ref", "HEAD")
+    }.standardOutput.asText.get().trim()
+}.getOrDefault("")
+
+val isBetaBuild: Boolean = gitBranchName == "test" || gitBranchName.startsWith("test/") || gitBranchName.contains("beta")
+
+val buildTimeMillis: Long = System.currentTimeMillis()
+
+fun escapeBuildConfigString(value: String): String =
+    value.replace("\\", "\\\\").replace("\"", "\\\"")
+
+val aptabaseAppKey: String = (System.getenv("APTABASE_APP_KEY")
+    ?: providers.gradleProperty("APTABASE_APP_KEY").orNull
+    ?: "").trim()
+val aptabaseHost: String = (System.getenv("APTABASE_HOST")
+    ?: providers.gradleProperty("APTABASE_HOST").orNull
+    ?: "").trim()
+val sentryDsn: String = (System.getenv("SENTRY_DSN")
+    ?: providers.gradleProperty("SENTRY_DSN").orNull
+    ?: "").trim()
 
 android {
     namespace = "com.mss.thebigcalendar"
@@ -26,8 +53,15 @@ android {
         applicationId = "com.mss.thebigcalendar"
         minSdk = 26
         targetSdk = 36
-        versionCode = 58
-        versionName = "1.8.13"
+        versionCode = 68
+        versionName = "1.8.23"
+
+        buildConfigField("String", "GIT_SHA", "\"$gitCommitSha\"")
+        buildConfigField("Long", "BUILD_TIME_MILLIS", "${buildTimeMillis}L")
+        buildConfigField("Boolean", "IS_BETA_BUILD", "$isBetaBuild")
+        buildConfigField("String", "APTABASE_APP_KEY", "\"${escapeBuildConfigString(aptabaseAppKey)}\"")
+        buildConfigField("String", "APTABASE_HOST", "\"${escapeBuildConfigString(aptabaseHost)}\"")
+        buildConfigField("String", "SENTRY_DSN", "\"${escapeBuildConfigString(sentryDsn)}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -90,6 +124,7 @@ android {
     buildFeatures {
         // Esta linha continua sendo necessária para o Android Gradle Plugin
         compose = true
+        buildConfig = true
     }
 
     // CORREÇÃO: Este bloco foi removido, pois o novo plugin gerencia isso.
@@ -138,10 +173,9 @@ dependencies {
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
 
-    // Firebase
-    implementation(platform(libs.firebase.bom))
-    implementation(libs.firebase.crashlytics.ktx)
-    implementation(libs.firebase.analytics)
+    // Open-source opt-in telemetry and error monitoring (Aptabase + GlitchTip/Sentry SDK)
+    implementation(libs.aptabase.kotlin)
+    implementation(libs.sentry.android)
 
     // Dependências de ViewModel e Ícones
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.0")
@@ -185,8 +219,9 @@ dependencies {
     implementation(libs.androidx.room.ktx)
     implementation(libs.play.services.drive)
 
-    // Dependências de Teste
+    // Test dependencies
     testImplementation(libs.junit)
+    testImplementation("org.json:json:20240303")
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))
