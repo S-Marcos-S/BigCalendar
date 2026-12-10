@@ -409,16 +409,18 @@ class ExampleUnitTest {
 
     @Test
     fun testUpdateManagerCleanReleaseBody_StripsFooterAndEmojis() {
-        val raw = """
-            ### Big Calendar v1.9.0
-            - \uD83D\uDE80 Nova tela inicial minimalista
-            - \u2728 Correcoes de sincronizacao
-
-            ### Direct APK Download
-            - [Download Release APK](https://github.com/S-Marcos-S/BigCalendar/releases/download/v1.9.0/Big_Calendar-release.apk)
-
-            Built automatically from commit `abc1234`.
-        """.trimIndent()
+        val rocketEmoji = String(Character.toChars(0x1F680))
+        val sparklesEmoji = "\u2728"
+        val raw = listOf(
+            "### Big Calendar v1.9.0",
+            "- $rocketEmoji Nova tela inicial minimalista",
+            "- $sparklesEmoji Correcoes de sincronizacao",
+            "",
+            "### Direct APK Download",
+            "- [Download Release APK](https://github.com/S-Marcos-S/BigCalendar/releases/download/v1.9.0/Big_Calendar-release.apk)",
+            "",
+            "Built automatically from commit `abc1234`."
+        ).joinToString("\n")
 
         val cleaned = BigCalendarUpdateManager.cleanReleaseBody(raw)
         assertEquals(
