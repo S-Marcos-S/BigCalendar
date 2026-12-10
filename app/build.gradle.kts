@@ -53,8 +53,8 @@ android {
         applicationId = "com.mss.thebigcalendar"
         minSdk = 26
         targetSdk = 36
-        versionCode = 64
-        versionName = "1.8.19"
+        versionCode = 65
+        versionName = "1.8.20"
 
         buildConfigField("String", "GIT_SHA", "\"$gitCommitSha\"")
         buildConfigField("Long", "BUILD_TIME_MILLIS", "${buildTimeMillis}L")

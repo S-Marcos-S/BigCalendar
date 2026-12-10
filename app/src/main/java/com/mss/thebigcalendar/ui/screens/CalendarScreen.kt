@@ -67,6 +67,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -121,7 +122,9 @@ fun CalendarScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val scope = rememberCoroutineScope()
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val drawerState = rememberDrawerState(
+        initialValue = if (uiState.isSidebarOpen) DrawerValue.Open else DrawerValue.Closed
+    )
     val snackbarHostState = remember { SnackbarHostState() }
 
     var tutorialCoordinates by remember { mutableStateOf<Map<String, LayoutCoordinates>>(emptyMap()) }
@@ -131,20 +134,24 @@ fun CalendarScreen(
         }
     }
 
-    // Sincronização bidirecional entre ViewModel e DrawerState
+    // Bidirectional synchronization between ViewModel state and DrawerState
     LaunchedEffect(uiState.isSidebarOpen) {
         if (uiState.isSidebarOpen && !drawerState.isOpen) {
             drawerState.open()
-        } else if (!uiState.isSidebarOpen && drawerState.isOpen) {
+        } else if (!uiState.isSidebarOpen && (drawerState.isOpen || drawerState.targetValue == DrawerValue.Open)) {
             drawerState.close()
         }
     }
 
-    // Detecta quando o drawer é fechado por gesto e atualiza o ViewModel
-    LaunchedEffect(drawerState.currentValue) {
-        if (drawerState.currentValue == DrawerValue.Closed && uiState.isSidebarOpen) {
-            viewModel.closeSidebar()
-        }
+    LaunchedEffect(drawerState) {
+        var wasOpen = drawerState.currentValue == DrawerValue.Open
+        snapshotFlow { drawerState.currentValue }
+            .collect { currentValue ->
+                if (wasOpen && currentValue == DrawerValue.Closed && uiState.isSidebarOpen) {
+                    viewModel.closeSidebar()
+                }
+                wasOpen = currentValue == DrawerValue.Open
+            }
     }
 
     // Mostra mensagens de backup
@@ -181,7 +188,8 @@ fun CalendarScreen(
             drawerState = drawerState,
             gesturesEnabled = true,
             scrimColor = Color.Black.copy(alpha = 0.7f),
-            animationDuration = 350, // Animação de abertura mais rápida
+            animationDuration = 350,
+            onDismiss = { viewModel.closeSidebar() },
             drawerContent = {
                 Sidebar(
                     uiState = uiState,
