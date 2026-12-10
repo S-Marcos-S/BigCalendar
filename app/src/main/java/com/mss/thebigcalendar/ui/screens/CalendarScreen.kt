@@ -944,6 +944,8 @@ fun MainCalendarView(
                 YearlyCalendarView(
                     modifier = Modifier.fillMaxSize(),
                     year = uiState.displayedYearMonth.year,
+                    nationalHolidays = if (uiState.filterOptions.showHolidays) uiState.nationalHolidays else emptyMap(),
+                    jsonHolidays = uiState.jsonHolidays,
                     onMonthClicked = { viewModel.onYearlyMonthClicked(it) }
                 )
             }
