@@ -598,10 +598,48 @@ class MainActivity : ComponentActivity() {
                         }
 
                         val currentUpdateInfo by BigCalendarUpdateManager.updateInfo.collectAsState()
+                        val currentStableUpdateInfo by BigCalendarUpdateManager.stableUpdateInfo.collectAsState()
                         val currentDownloadState by BigCalendarUpdateManager.downloadState.collectAsState()
                         val updateCoroutineScope = rememberCoroutineScope()
-                        val activeUpdateInfo = currentUpdateInfo
-                        if (uiState.showUpdateDialog && activeUpdateInfo != null && activeUpdateInfo.hasUpdate) {
+
+                        val isOnCalendarHomeScreen =
+                            !uiState.isJsonConfigScreenOpen &&
+                            !uiState.isCompletedTasksScreenOpen &&
+                            !uiState.isPrintCalendarScreenOpen &&
+                            !uiState.isSearchScreenOpen &&
+                            !uiState.isTrashScreenOpen &&
+                            !uiState.isChartScreenOpen &&
+                            !uiState.isNotesScreenOpen &&
+                            !uiState.isAlarmsScreenOpen &&
+                            !uiState.isSettingsScreenOpen &&
+                            !uiState.isCalendarVisualizationSettingsOpen &&
+                            !uiState.isSyncScreenOpen &&
+                            !uiState.isBackupScreenOpen &&
+                            uiState.activityToEdit == null &&
+                            !uiState.isSidebarOpen &&
+                            !uiState.showBackgroundPermissionDialog &&
+                            uiState.hasSeenMainOnboarding
+
+                        val autoStableUpdate = if (
+                            isOnCalendarHomeScreen &&
+                            uiState.isDismissedUpdateLoaded &&
+                            currentStableUpdateInfo != null &&
+                            currentStableUpdateInfo!!.hasUpdate &&
+                            !currentStableUpdateInfo!!.isBeta &&
+                            !currentStableUpdateInfo!!.latestVersion.contains("beta", ignoreCase = true) &&
+                            uiState.dismissedStableUpdateVersion != currentStableUpdateInfo!!.latestVersion
+                        ) {
+                            currentStableUpdateInfo
+                        } else {
+                            null
+                        }
+
+                        val activeUpdateInfo = when {
+                            uiState.showUpdateDialog && currentUpdateInfo?.hasUpdate == true -> currentUpdateInfo
+                            autoStableUpdate != null -> autoStableUpdate
+                            else -> null
+                        }
+                        if (activeUpdateInfo != null) {
                             UpdateChangelogDialog(
                                 updateInfo = activeUpdateInfo,
                                 downloadState = currentDownloadState,
@@ -614,7 +652,10 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                 },
-                                onDismiss = { viewModel.dismissUpdateDialog() }
+                                onDismiss = {
+                                    val versionToDismiss = if (!activeUpdateInfo.isBeta) activeUpdateInfo.latestVersion else null
+                                    viewModel.dismissUpdateDialog(versionToDismiss)
+                                }
                             )
                         }
                         }

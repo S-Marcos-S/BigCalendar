@@ -218,7 +218,9 @@ data class CalendarUiState(
 
     // App Update State
     val isBetaTester: Boolean = com.mss.thebigcalendar.BuildConfig.IS_BETA_BUILD,
-    val showUpdateDialog: Boolean = false
+    val showUpdateDialog: Boolean = false,
+    val dismissedStableUpdateVersion: String = "",
+    val isDismissedUpdateLoaded: Boolean = false
 )
 
 data class SyncedDevice(

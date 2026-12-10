@@ -486,9 +486,19 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(showUpdateDialog = true) }
     }
 
-    fun dismissUpdateDialog() {
+    fun dismissUpdateDialog(dismissedStableVersion: String? = null) {
         BigCalendarUpdateManager.resetDownloadState()
-        _uiState.update { it.copy(showUpdateDialog = false) }
+        _uiState.update {
+            it.copy(
+                showUpdateDialog = false,
+                dismissedStableUpdateVersion = dismissedStableVersion ?: it.dismissedStableUpdateVersion
+            )
+        }
+        if (!dismissedStableVersion.isNullOrBlank()) {
+            viewModelScope.launch {
+                settingsRepository.saveDismissedStableUpdateVersion(dismissedStableVersion)
+            }
+        }
     }
 
     fun setEncryptionSettings(enabled: Boolean, password: String) {
@@ -911,6 +921,16 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                     isBetaTester = enabled,
                     force = false
                 )
+            }
+        }
+        viewModelScope.launch {
+            settingsRepository.dismissedStableUpdateVersion.collect { version ->
+                _uiState.update {
+                    it.copy(
+                        dismissedStableUpdateVersion = version,
+                        isDismissedUpdateLoaded = true
+                    )
+                }
             }
         }
         viewModelScope.launch {
