@@ -1043,4 +1043,16 @@
     <string name="untitled_event">Sem título</string>
     <string name="cloud_sync_encrypted_password_required">Sincronização em nuvem está criptografada, mas nenhuma senha está configurada localmente.</string>
     <string name="cloud_sync_decryption_failed">Senha incorreta ao descriptografar dados de sincronização em nuvem.</string>
+
+    <!-- Viagara Launcher Sync -->
+    <string name="viagara_launcher_section_title">Viagara Launcher</string>
+    <string name="launcher_status_installed">Instalada</string>
+    <string name="launcher_status_not_installed">Não instalada</string>
+    <string name="launcher_sync_enable_title">Sincronizar com a launcher</string>
+    <string name="launcher_sync_enable_desc">Compartilhar compromissos e tarefas localmente com a Viagara Launcher.</string>
+    <string name="launcher_sync_google_title">Enviar para Google Agenda</string>
+    <string name="launcher_sync_google_desc">Sincronizar novos itens vindos da launcher com o Google Agenda.</string>
+    <string name="launcher_sync_google_requires_account">Conecte uma conta Google para enviar itens da launcher.</string>
+    <string name="launcher_sync_manual_label">Sincronização local</string>
+    <string name="launcher_sync_disabled_error">Sincronização com a Viagara Launcher desativada pelo usuário.</string>
 </resources>

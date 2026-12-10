@@ -369,6 +369,92 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun isViagaraLauncherInstalled(): Boolean {
+        return try {
+            getApplication<Application>().packageManager.getPackageInfo("dev.viagaralauncher", 0)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun refreshLauncherStatus() {
+        _uiState.update { it.copy(isLauncherInstalled = isViagaraLauncherInstalled()) }
+    }
+
+    fun setLauncherSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setLauncherSyncEnabled(enabled)
+            _uiState.update { it.copy(isLauncherSyncEnabled = enabled) }
+            if (enabled) {
+                syncWithLauncher()
+            }
+        }
+    }
+
+    fun setSyncLauncherToGoogle(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setSyncLauncherToGoogle(enabled)
+            _uiState.update { it.copy(syncLauncherToGoogle = enabled) }
+            if (enabled) {
+                flushPendingLauncherGoogleSync()
+            } else {
+                val pending = settingsRepository.pendingLauncherGoogleSyncIds.first()
+                settingsRepository.removePendingLauncherGoogleSyncIds(pending)
+            }
+        }
+    }
+
+    fun onSyncLauncherNow() {
+        if (_uiState.value.isSyncingLauncher) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isSyncingLauncher = true, isLauncherInstalled = isViagaraLauncherInstalled()) }
+            try {
+                val result = backupService.syncWithLocalLauncherFile()
+                if (result.isSuccess) {
+                    flushPendingLauncherGoogleSyncInternal()
+                    withContext(Dispatchers.Main) {
+                        if (monthActivitiesJob?.isActive != true || jsonCalendarsJob?.isActive != true) {
+                            loadData()
+                        } else {
+                            clearCalendarCache()
+                            clearActivityCache()
+                            updateAllDateDependentUI()
+                        }
+                        notifyWidgetsOnly()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e("CalendarViewModel", "Error during manual launcher sync: ${e.message}", e)
+            } finally {
+                _uiState.update { it.copy(isSyncingLauncher = false) }
+            }
+        }
+    }
+
+    private fun flushPendingLauncherGoogleSync() {
+        viewModelScope.launch(Dispatchers.IO) {
+            flushPendingLauncherGoogleSyncInternal()
+        }
+    }
+
+    private suspend fun flushPendingLauncherGoogleSyncInternal() {
+        val account = _uiState.value.googleSignInAccount ?: return
+        try {
+            val pushed = backupService.pushPendingLauncherActivitiesToGoogle(account)
+            if (pushed > 0) {
+                withContext(Dispatchers.Main) {
+                    clearCalendarCache()
+                    clearActivityCache()
+                    updateAllDateDependentUI()
+                    notifyWidgetsOnly()
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("CalendarViewModel", "Error pushing launcher events to Google Calendar: ${e.message}", e)
+        }
+    }
+
     fun setBetaTester(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.setBetaTester(enabled)
@@ -548,6 +634,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                         updateAllDateDependentUI()
                     }
                     notifyWidgetsOnly()
+                    flushPendingLauncherGoogleSync()
                 }
             }
         }
@@ -862,6 +949,17 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             settingsRepository.syncedDevicesJson.collect { json ->
                 _uiState.update { it.copy(syncedDevices = parseSyncedDevices(json)) }
+            }
+        }
+        _uiState.update { it.copy(isLauncherInstalled = isViagaraLauncherInstalled()) }
+        viewModelScope.launch {
+            settingsRepository.isLauncherSyncEnabled.collect { enabled ->
+                _uiState.update { it.copy(isLauncherSyncEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            settingsRepository.syncLauncherToGoogle.collect { enabled ->
+                _uiState.update { it.copy(syncLauncherToGoogle = enabled) }
             }
         }
         viewModelScope.launch {
@@ -1475,8 +1573,10 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     fun syncWithLauncher() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                _uiState.update { it.copy(isLauncherInstalled = isViagaraLauncherInstalled()) }
                 val result = backupService.syncWithLocalLauncherFile()
                 if (result.isSuccess) {
+                    flushPendingLauncherGoogleSyncInternal()
                     withContext(Dispatchers.Main) {
                         if (monthActivitiesJob?.isActive != true || jsonCalendarsJob?.isActive != true) {
                             loadData()
@@ -2273,53 +2373,10 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
                     
                     withContext(Dispatchers.IO) {
                         try {
-                            // Criar objeto de evento do Google Calendar
-                            val googleEvent = com.google.api.services.calendar.model.Event().apply {
-                                summary = activity.title
-                                description = activity.description
-                                location = activity.location
-                                
-                                // Google Calendar all-day end date is exclusive
-                                if (activity.isAllDay) {
-                                    val exclusiveEndDate = LocalDate.parse(activity.date).plusDays(1).toString()
-                                    start = com.google.api.services.calendar.model.EventDateTime().apply {
-                                        date = com.google.api.client.util.DateTime(activity.date)
-                                    }
-                                    end = com.google.api.services.calendar.model.EventDateTime().apply {
-                                        date = com.google.api.client.util.DateTime(exclusiveEndDate)
-                                    }
-                                } else {
-                                    val startDateTime = java.time.LocalDateTime.of(
-                                        LocalDate.parse(activity.date),
-                                        activity.startTime ?: LocalTime.of(9, 0)
-                                    )
-                                    val endDateTime = java.time.LocalDateTime.of(
-                                        LocalDate.parse(activity.date),
-                                        activity.endTime ?: (activity.startTime?.plusHours(1) ?: LocalTime.of(10, 0))
-                                    )
-
-                                    start = com.google.api.services.calendar.model.EventDateTime().apply {
-                                        dateTime = com.google.api.client.util.DateTime(
-                                            startDateTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-                                        )
-                                    }
-                                    end = com.google.api.services.calendar.model.EventDateTime().apply {
-                                        dateTime = com.google.api.client.util.DateTime(
-                                            endDateTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-                                        )
-                                    }
-                                }
-
-                                recurrenceService.toGoogleRRule(activity.recurrenceRule)?.let { rrule ->
-                                    recurrence = listOf(rrule)
-                                }
-                            }
-                            
-                            // Atualizar o evento no Google Calendar
+                            val googleEvent = googleCalendarService.toGoogleCalendarEvent(activity, includeBirthdayRule = false)
                             calendarService.events().update("primary", activity.id, googleEvent).execute()
-                            
                         } catch (e: Exception) {
-                            Log.w("CalendarViewModel", "⚠️ Não foi possível atualizar evento no Google Calendar: ${activity.title}", e)
+                            Log.w("CalendarViewModel", "Could not update Google Calendar event: ${activity.title}", e)
                         }
                     }
                 } else {
@@ -2332,69 +2389,10 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     }
 
     /**
-     * Insere um novo evento no Google Calendar e retorna o ID do evento criado
+     * Inserts a new event in Google Calendar and returns the created event ID.
      */
     private suspend fun insertGoogleCalendarEvent(activity: Activity, account: GoogleSignInAccount): String? {
-        return withContext(Dispatchers.IO) {
-            try {
-                val calendarService = googleCalendarService.getCalendarService(account)
-
-                val googleEvent = com.google.api.services.calendar.model.Event().apply {
-                    summary = activity.title
-                    description = activity.description
-                    location = activity.location
-
-                    // Google Calendar all-day end date is exclusive
-                    if (activity.isAllDay) {
-                        val exclusiveEndDate = LocalDate.parse(activity.date).plusDays(1).toString()
-                        start = com.google.api.services.calendar.model.EventDateTime().apply {
-                            date = com.google.api.client.util.DateTime(activity.date)
-                        }
-                        end = com.google.api.services.calendar.model.EventDateTime().apply {
-                            date = com.google.api.client.util.DateTime(exclusiveEndDate)
-                        }
-                    } else {
-                        val startDateTime = java.time.LocalDateTime.of(
-                            LocalDate.parse(activity.date),
-                            activity.startTime ?: LocalTime.of(9, 0)
-                        )
-                        val endDateTime = java.time.LocalDateTime.of(
-                            LocalDate.parse(activity.date),
-                            activity.endTime ?: (activity.startTime?.plusHours(1) ?: LocalTime.of(10, 0))
-                        )
-
-                        start = com.google.api.services.calendar.model.EventDateTime().apply {
-                            dateTime = com.google.api.client.util.DateTime(
-                                startDateTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-                            )
-                        }
-                        end = com.google.api.services.calendar.model.EventDateTime().apply {
-                            dateTime = com.google.api.client.util.DateTime(
-                                endDateTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-                            )
-                        }
-                    }
-
-                    when (activity.activityType) {
-                        ActivityType.BIRTHDAY -> {
-                            val rule = recurrenceService.toGoogleRRule(activity.recurrenceRule) ?: "RRULE:FREQ=YEARLY"
-                            recurrence = listOf(rule)
-                        }
-                        else -> {
-                            recurrenceService.toGoogleRRule(activity.recurrenceRule)?.let { rrule ->
-                                recurrence = listOf(rrule)
-                            }
-                        }
-                    }
-                }
-
-                val created = calendarService.events().insert("primary", googleEvent).execute()
-                created?.id
-            } catch (e: Exception) {
-                Log.e("CalendarViewModel", "❌ Erro ao inserir evento no Google Calendar", e)
-                null
-            }
-        }
+        return googleCalendarService.insertEvent(activity, account)
     }
 
     /**
@@ -3294,6 +3292,9 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(isSyncing = true, syncErrorMessage = null, syncProgress = null) }
             try {
+                // 0. Push any pending events brought from Viagara Launcher to Google Calendar
+                backupService.pushPendingLauncherActivitiesToGoogle(account)
+
                 // 1. Sync Google Calendar events first (incremental)
                 val calendarResult = progressiveSyncService.syncProgressively(account, forceFullSync = false) { progress ->
                     _uiState.update { it.copy(syncProgress = progress) }

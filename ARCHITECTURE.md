@@ -158,9 +158,10 @@ sequenceDiagram
 - Agendada via `WorkManager.enqueueUniquePeriodicWork(..., ExistingPeriodicWorkPolicy.UPDATE, ...)` a cada 24 horas com restrição `NetworkType.CONNECTED`.
 - Executa `ProgressiveSyncService` seguido de `BackupService.syncActivitiesWithCloud`. Se o arquivo no Drive exigir senha não configurada localmente (`DecryptionRequiredException`), encerra sem retry infinito.
 
-### 5.4. Sincronização Local com Viagara Launcher (`LauncherSyncProvider`)
+### 5.4. Sincronização Local com Viagara Launcher (`LauncherSyncProvider` & `SyncSettingsScreen`)
 - Expõe o método `METHOD_SYNC` via `ContentProvider` com verificação de UID chamador (`dev.viagaralauncher` ou o próprio app).
 - Reutiliza `BackupService.syncWithJsonPayload`, compartilha o mesmo motor `mergeSyncState` e notifica widgets (`EventListWidgetProvider`) e UI (`ACTION_INTERNAL_SYNC_REFRESH`).
+- Em `SyncSettingsScreen`, o usuário pode habilitar/pausar a sincronização com a Viagara Launcher (`is_launcher_sync_enabled`), disparar sincronização manual e optar por enfileirar automaticamente novos itens vindos da launcher (`sync_launcher_to_google` + `pending_launcher_google_sync_ids`) para envio ao Google Agenda via `BackupService.pushPendingLauncherActivitiesToGoogle` (sem bloquear chamadas Binder IPC quando offline).
 
 ---
 

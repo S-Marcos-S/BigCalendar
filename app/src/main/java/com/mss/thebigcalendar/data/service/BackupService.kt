@@ -174,6 +174,27 @@ class BackupService(
         private const val BACKUP_FILE_EXTENSION = ".json"
         private val localSyncMutex = Mutex()
         private val cloudSyncMutex = Mutex()
+        private val launcherGooglePushMutex = Mutex()
+
+        /**
+         * Returns IDs of custom non-Google activities newly introduced from a remote Launcher payload.
+         */
+        internal fun findNewlyImportedFromRemoteIds(
+            mergedCustomActive: List<Activity>,
+            localActivities: List<Activity>,
+            localCompleted: List<Activity>,
+            localDeleted: List<DeletedActivity>
+        ): Set<String> {
+            val localExistingIds = buildSet {
+                localActivities.forEach { add(it.id) }
+                localCompleted.forEach { add(it.id) }
+                localDeleted.forEach { add(it.originalActivity.id) }
+            }
+            return mergedCustomActive
+                .filter { !it.isFromGoogle && it.id !in localExistingIds }
+                .map { it.id }
+                .toSet()
+        }
 
         private data class SyncSignature(
             val title: String,
@@ -1426,6 +1447,12 @@ class BackupService(
      * and returns the consolidated JSON string ready for both apps.
      */
     suspend fun syncWithJsonPayload(remoteJson: String?): Result<String> = withContext(Dispatchers.IO) {
+        if (!settingsRepository.isLauncherSyncEnabled.first()) {
+            return@withContext Result.failure(
+                IllegalStateException(context.getString(R.string.launcher_sync_disabled_error))
+            )
+        }
+        val syncLauncherToGoogle = settingsRepository.syncLauncherToGoogle.first()
         localSyncMutex.withLock {
             try {
                 var remoteActivities = emptyList<Activity>()
@@ -1456,6 +1483,18 @@ class BackupService(
                     remoteDeletedIds = remoteDeletedIds,
                     remoteDeletedTimestamps = remoteDeletedTimestamps
                 )
+
+                if (syncLauncherToGoogle) {
+                    val newLauncherIds = findNewlyImportedFromRemoteIds(
+                        mergedCustomActive = mergeResult.mergedCustomActive,
+                        localActivities = localActivities,
+                        localCompleted = localCompleted,
+                        localDeleted = localDeleted
+                    )
+                    if (newLauncherIds.isNotEmpty()) {
+                        settingsRepository.addPendingLauncherGoogleSyncIds(newLauncherIds)
+                    }
+                }
 
                 activityRepository.replaceAllActivities(mergeResult.finalActive)
                 completedActivityRepository.replaceAllCompletedActivities(mergeResult.finalCompleted)
@@ -1497,10 +1536,79 @@ class BackupService(
     }
 
     /**
+     * Inserts queued activities originally imported from Viagara Launcher into Google Calendar
+     * when [SettingsRepository.syncLauncherToGoogle] is enabled.
+     */
+    suspend fun pushPendingLauncherActivitiesToGoogle(account: GoogleSignInAccount): Int = withContext(Dispatchers.IO) {
+        launcherGooglePushMutex.withLock {
+            if (!settingsRepository.syncLauncherToGoogle.first()) {
+                return@withLock 0
+            }
+            val pendingIds = settingsRepository.pendingLauncherGoogleSyncIds.first()
+            if (pendingIds.isEmpty()) {
+                return@withLock 0
+            }
+
+            val googleCalendarService = com.mss.thebigcalendar.service.GoogleCalendarService(context)
+            val currentActivities = activityRepository.activities.first()
+            val completedIds = completedActivityRepository.completedActivities.first().map { it.id }.toSet()
+            val deletedIds = deletedActivityRepository.deletedActivities.first().map { it.originalActivity.id }.toSet()
+
+            val handledIds = mutableSetOf<String>()
+            var pushedCount = 0
+
+            for (pendingId in pendingIds) {
+                val activity = currentActivities.find { it.id == pendingId }
+                if (activity == null || activity.isFromGoogle || pendingId in completedIds || pendingId in deletedIds) {
+                    handledIds.add(pendingId)
+                    continue
+                }
+
+                val googleEventId = googleCalendarService.insertEvent(activity, account)
+                if (!googleEventId.isNullOrBlank()) {
+                    val swapped = localSyncMutex.withLock {
+                        val latest = activityRepository.activities.first()
+                        val target = latest.find { it.id == pendingId }
+                        if (target != null && !target.isFromGoogle) {
+                            val updated = target.copy(
+                                id = googleEventId,
+                                isFromGoogle = true,
+                                lastModified = System.currentTimeMillis()
+                            )
+                            val nextList = latest.filterNot { it.id == pendingId || it.id == googleEventId } + updated
+                            activityRepository.replaceAllActivities(nextList)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (swapped) {
+                        pushedCount++
+                    }
+                    handledIds.add(pendingId)
+                }
+            }
+
+            if (handledIds.isNotEmpty()) {
+                settingsRepository.removePendingLauncherGoogleSyncIds(handledIds)
+            }
+
+            if (pushedCount > 0 && settingsRepository.isLauncherSyncEnabled.first()) {
+                syncWithLocalLauncherFile()
+            }
+
+            pushedCount
+        }
+    }
+
+    /**
      * Local synchronization with Viagara Launcher.
      * Merges data, updates fallback JSON file when writable, and broadcasts update notification.
      */
     suspend fun syncWithLocalLauncherFile(): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!settingsRepository.isLauncherSyncEnabled.first()) {
+            return@withContext Result.success(Unit)
+        }
         val launcherPackage = "dev.viagaralauncher"
         val isLauncherInstalled = try {
             context.packageManager.getPackageInfo(launcherPackage, 0)

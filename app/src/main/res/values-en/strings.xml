@@ -1014,4 +1014,16 @@
     <string name="untitled_event">Untitled</string>
     <string name="cloud_sync_encrypted_password_required">Cloud sync data is encrypted, but no password is configured locally.</string>
     <string name="cloud_sync_decryption_failed">Incorrect password while decrypting cloud sync data.</string>
+
+    <!-- Viagara Launcher Sync -->
+    <string name="viagara_launcher_section_title">Viagara Launcher</string>
+    <string name="launcher_status_installed">Installed</string>
+    <string name="launcher_status_not_installed">Not installed</string>
+    <string name="launcher_sync_enable_title">Sync with launcher</string>
+    <string name="launcher_sync_enable_desc">Share events and tasks locally with Viagara Launcher.</string>
+    <string name="launcher_sync_google_title">Sync to Google Calendar</string>
+    <string name="launcher_sync_google_desc">Sync new items brought from the launcher to Google Calendar.</string>
+    <string name="launcher_sync_google_requires_account">Connect a Google account to sync launcher items.</string>
+    <string name="launcher_sync_manual_label">Local sync</string>
+    <string name="launcher_sync_disabled_error">Viagara Launcher sync is disabled in settings.</string>
 </resources>

@@ -541,7 +541,14 @@ class MainActivity : ComponentActivity() {
                                 showDecryptionDialog = uiState.showDecryptionDialog,
                                 decryptionErrorMessage = uiState.decryptionErrorMessage,
                                 onConfirmDecryption = { password -> viewModel.syncActivitiesWithCloud(password) },
-                                onDismissDecryption = { viewModel.dismissDecryptionDialog() }
+                                onDismissDecryption = { viewModel.dismissDecryptionDialog() },
+                                isLauncherInstalled = uiState.isLauncherInstalled,
+                                isLauncherSyncEnabled = uiState.isLauncherSyncEnabled,
+                                onLauncherSyncToggle = { viewModel.setLauncherSyncEnabled(it) },
+                                syncLauncherToGoogle = uiState.syncLauncherToGoogle,
+                                onSyncLauncherToGoogleToggle = { viewModel.setSyncLauncherToGoogle(it) },
+                                isSyncingLauncher = uiState.isSyncingLauncher,
+                                onSyncLauncherNow = { viewModel.onSyncLauncherNow() }
                             )
                         }
                         uiState.isBackupScreenOpen -> {
@@ -660,6 +667,7 @@ class MainActivity : ComponentActivity() {
         // ✅ Verificar e executar rollover caso o app estivesse em segundo plano durante a virada do dia
         if (::viewModel.isInitialized) {
             viewModel.checkAndPerformRollover()
+            viewModel.refreshLauncherStatus()
             viewModel.syncWithLauncher()
             viewModel.checkForAppUpdates(force = false)
         }

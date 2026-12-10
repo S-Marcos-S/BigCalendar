@@ -387,4 +387,22 @@ class ExampleUnitTest {
         val legacyUntaggedItem = leapItem.copy(location = "JSON_IMPORTED_")
         assertTrue(belongsToJsonCalendar(legacyUntaggedItem, saintsCalendar, allCalendars))
     }
+
+    @Test
+    fun testFindNewlyImportedFromRemoteIds_FiltersExistingAndGoogleSynced() {
+        val existingLocal = testActivity(id = "local_1", title = "Existing", date = "2026-12-10")
+        val completedLocal = testActivity(id = "done_1", title = "Completed", date = "2026-12-10")
+        val newLauncher = testActivity(id = "launcher_new", title = "From Launcher", date = "2026-12-11")
+        val alreadyGoogle = testActivity(id = "google_evt_9", title = "Google", date = "2026-12-12")
+            .copy(isFromGoogle = true)
+
+        val result = BackupService.findNewlyImportedFromRemoteIds(
+            mergedCustomActive = listOf(existingLocal, newLauncher, alreadyGoogle),
+            localActivities = listOf(existingLocal),
+            localCompleted = listOf(completedLocal),
+            localDeleted = emptyList()
+        )
+
+        assertEquals(setOf("launcher_new"), result)
+    }
 }

@@ -40,6 +40,20 @@ class GoogleCalendarSyncWorker(
         }
 
         var hasTransientFailure = false
+        val backupService = BackupService(
+            context = applicationContext,
+            activityRepository = ActivityRepository(applicationContext),
+            deletedActivityRepository = DeletedActivityRepository(applicationContext),
+            completedActivityRepository = CompletedActivityRepository(applicationContext),
+            alarmRepository = AlarmRepository(applicationContext)
+        )
+
+        try {
+            backupService.pushPendingLauncherActivitiesToGoogle(account)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to push pending launcher events to Google Calendar", e)
+            hasTransientFailure = true
+        }
 
         try {
             val googleCalendarService = GoogleCalendarService(applicationContext)
@@ -59,13 +73,6 @@ class GoogleCalendarSyncWorker(
         }
 
         try {
-            val backupService = BackupService(
-                context = applicationContext,
-                activityRepository = ActivityRepository(applicationContext),
-                deletedActivityRepository = DeletedActivityRepository(applicationContext),
-                completedActivityRepository = CompletedActivityRepository(applicationContext),
-                alarmRepository = AlarmRepository(applicationContext)
-            )
             val driveResult = backupService.syncActivitiesWithCloud(account)
             if (driveResult.isFailure) {
                 val err = driveResult.exceptionOrNull()
