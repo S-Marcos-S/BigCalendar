@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -154,6 +156,8 @@ class DesktopCalendarViewModel(private val scope: CoroutineScope) {
     private val KEY_LAST_QUOTE_INDEX = intPreferencesKey("last_quote_index")
     private val KEY_IS_ENCRYPTION_ENABLED = booleanPreferencesKey("is_encryption_enabled")
     private val KEY_ENCRYPTION_PASSWORD = stringPreferencesKey("encryption_password")
+    private val cloudSyncMutex = Mutex()
+    private val instanceIdRegex = Regex("^(.+)_(\\d{4}-\\d{2}-\\d{2})(?:_(\\d{2}:\\d{2}))?$")
 
     // Listas pré-carregadas de feriados e datas especiais
     var nationalHolidays: List<Holiday> = emptyList()
@@ -457,12 +461,13 @@ class DesktopCalendarViewModel(private val scope: CoroutineScope) {
         val currentList = _uiState.value.activities.toMutableList()
         val editingActivity = _uiState.value.activityToEdit
 
-        val baseIdToSave = (editingActivity?.id ?: "").split("_").first()
+        val baseIdToSave = instanceIdRegex.matchEntire(editingActivity?.id ?: "")?.groupValues?.get(1)
+            ?: (editingActivity?.id ?: "")
         val targetLocation = editingActivity?.location
         val targetRecurrenceRule = editingActivity?.recurrenceRule
 
         val isDuplicate = currentList.any { existing ->
-            val existingBaseId = existing.id.split("_").first()
+            val existingBaseId = instanceIdRegex.matchEntire(existing.id)?.groupValues?.get(1) ?: existing.id
             if (existingBaseId == baseIdToSave) false
             else if (existing.isCompleted) false // Ignorar concluídos
             else {
@@ -656,6 +661,7 @@ class DesktopCalendarViewModel(private val scope: CoroutineScope) {
                 ActivityType.TASK -> "Tarefa"
                 ActivityType.BIRTHDAY -> "Aniversário"
                 ActivityType.NOTE -> "Nota"
+                ActivityType.COMMEMORATIVE -> "Data Comemorativa"
             }
             results.add(
                 DesktopSearchResult(
@@ -813,30 +819,14 @@ class DesktopCalendarViewModel(private val scope: CoroutineScope) {
         }
     }
 
+    fun setShowMoonPhases(enabled: Boolean) {
+        _uiState.update { it.copy(showMoonPhases = enabled) }
+        saveData()
+    }
+
     fun disableEncryption(password: String) {
-        scope.launch {
-            _uiState.update { it.copy(isSyncing = true, isDecryptionLoading = true, syncMessage = "Desativando criptografia e atualizando nuvem...") }
-            val oldEncryptionState = _uiState.value.isEncryptionEnabled
-            val oldPassword = _uiState.value.encryptionPassword
-            
-            _uiState.update { it.copy(isEncryptionEnabled = false, encryptionPassword = "") }
-            saveData()
-            
-            try {
-                syncActivitiesWithCloud(providedPassword = password, isDisablingEncryption = true)
-            } catch (e: Exception) {
-                _uiState.update { 
-                    it.copy(
-                        isEncryptionEnabled = oldEncryptionState, 
-                        encryptionPassword = oldPassword,
-                        isSyncing = false,
-                        isDecryptionLoading = false,
-                        syncMessage = "Falha ao desativar criptografia: ${e.message}"
-                    ) 
-                }
-                saveData()
-            }
-        }
+        _uiState.update { it.copy(isSyncing = true, isDecryptionLoading = true, syncMessage = "Desativando criptografia e atualizando nuvem...") }
+        syncActivitiesWithCloud(providedPassword = password, isDisablingEncryption = true)
     }
 
     fun dismissDecryptionDialog() {
@@ -1665,6 +1655,7 @@ class DesktopCalendarViewModel(private val scope: CoroutineScope) {
 
     fun syncActivitiesWithCloud(providedPassword: String? = null, isDisablingEncryption: Boolean = false) {
         scope.launch {
+            cloudSyncMutex.withLock {
             _uiState.update { it.copy(isSyncing = true, syncMessage = "Iniciando sincronização...") }
             try {
                 val secretStream = Thread.currentThread().contextClassLoader.getResourceAsStream("client_secrets.json")
@@ -1678,23 +1669,25 @@ class DesktopCalendarViewModel(private val scope: CoroutineScope) {
                             syncMessage = "Aviso: arquivo 'client_secrets.json' não encontrado. Não é possível acessar a nuvem."
                         )
                     }
-                    return@launch
+                    return@withLock
                 }
 
                 withContext(Dispatchers.IO) {
                     val driveService = getDriveService()
 
-                    // 1. Procurar arquivo TBCalendar_Sync_Data.json
+                    // 1. Find latest TBCalendar_Sync_Data.json
                     val resultList = driveService.files().list()
                         .setSpaces("appDataFolder")
-                        .setQ("name = 'TBCalendar_Sync_Data.json'")
-                        .setFields("files(id, name)")
+                        .setQ("name = 'TBCalendar_Sync_Data.json' and trashed = false")
+                        .setOrderBy("modifiedTime desc")
+                        .setFields("files(id, name, modifiedTime)")
                         .execute()
                     val files = resultList.files ?: emptyList()
 
                     var remoteActivities = emptyList<Activity>()
                     var remoteCompleted = emptyList<Activity>()
                     var remoteDeletedIds = emptySet<String>()
+                    val remoteDeletedTimestamps = mutableMapOf<String, Long>()
                     var remoteDevicesArray = emptyList<kotlinx.serialization.json.JsonElement>()
                     var fileId: String? = null
 
@@ -1703,7 +1696,9 @@ class DesktopCalendarViewModel(private val scope: CoroutineScope) {
                         fileId = foundFile.id
                         val tempFile = java.io.File.createTempFile("temp_sync_download", ".json")
                         try {
-                            driveService.files().get(fileId).executeMediaAndDownloadTo(tempFile.outputStream())
+                            tempFile.outputStream().use { outStream ->
+                                driveService.files().get(fileId).executeMediaAndDownloadTo(outStream)
+                            }
                             var content = tempFile.readText(Charsets.UTF_8)
                             if (content.isNotEmpty()) {
                                 if (com.mss.thebigcalendar.crypto.CryptoHelper.isEncrypted(content)) {
@@ -1728,18 +1723,11 @@ class DesktopCalendarViewModel(private val scope: CoroutineScope) {
                                     }
                                 } else {
                                     if (!isDisablingEncryption) {
-                                        if (providedPassword != null && providedPassword.isNotEmpty()) {
+                                        if (!providedPassword.isNullOrEmpty()) {
                                             _uiState.update { 
                                                 it.copy(
                                                     isEncryptionEnabled = true,
                                                     encryptionPassword = providedPassword
-                                                ) 
-                                            }
-                                        } else {
-                                            _uiState.update { 
-                                                it.copy(
-                                                    isEncryptionEnabled = false,
-                                                    encryptionPassword = ""
                                                 ) 
                                             }
                                         }
@@ -1771,6 +1759,12 @@ class DesktopCalendarViewModel(private val scope: CoroutineScope) {
                                 }
                                 remoteCompleted = parsedCompleted
 
+                                val deletedTimestampsObj = jsonObject["deletedActivityTimestamps"] as? kotlinx.serialization.json.JsonObject
+                                deletedTimestampsObj?.forEach { (idKey, tsEl) ->
+                                    val ts = tsEl.jsonPrimitive.longOrNull ?: 0L
+                                    if (ts > 0L) remoteDeletedTimestamps[idKey] = ts
+                                }
+
                                 val deletedArray = jsonObject["deletedActivities"]?.jsonArray ?: emptyList()
                                 val parsedDeleted = mutableSetOf<String>()
                                 for (element in deletedArray) {
@@ -1781,6 +1775,10 @@ class DesktopCalendarViewModel(private val scope: CoroutineScope) {
                                             val origId = origObj?.get("id")?.jsonPrimitive?.content ?: optObj["id"]?.jsonPrimitive?.content
                                             if (!origId.isNullOrEmpty()) {
                                                 parsedDeleted.add(origId)
+                                                val ts = optObj["deletedAtMs"]?.jsonPrimitive?.longOrNull ?: 0L
+                                                if (ts > 0L) {
+                                                    remoteDeletedTimestamps[origId] = maxOf(remoteDeletedTimestamps[origId] ?: 0L, ts)
+                                                }
                                             }
                                         } else {
                                             val strId = element.jsonPrimitive.content
@@ -1995,6 +1993,15 @@ class DesktopCalendarViewModel(private val scope: CoroutineScope) {
                                 }
                             })
 
+                            put("deletedActivityTimestamps", kotlinx.serialization.json.buildJsonObject {
+                                finalDeletedIds.forEach { id ->
+                                    val ts = remoteDeletedTimestamps[id] ?: 0L
+                                    if (ts > 0L) {
+                                        put(id, kotlinx.serialization.json.JsonPrimitive(ts))
+                                    }
+                                }
+                            })
+
                             put("devices", kotlinx.serialization.json.buildJsonArray {
                                 mergedDevices.forEach { add(it) }
                             })
@@ -2028,7 +2035,9 @@ class DesktopCalendarViewModel(private val scope: CoroutineScope) {
                                 isSyncing = false,
                                 syncMessage = "Sincronização com a nuvem concluída!",
                                 showDecryptionDialog = false,
-                                isDecryptionLoading = false
+                                isDecryptionLoading = false,
+                                isEncryptionEnabled = if (isDisablingEncryption) false else it.isEncryptionEnabled,
+                                encryptionPassword = if (isDisablingEncryption) "" else it.encryptionPassword
                             ) 
                         }
                         saveData()
@@ -2042,14 +2051,12 @@ class DesktopCalendarViewModel(private val scope: CoroutineScope) {
                     _uiState.update { 
                         it.copy(
                             isSyncing = false,
-                            showDecryptionDialog = true,
+                            showDecryptionDialog = !isDisablingEncryption,
                             isDecryptionLoading = false,
-                            encryptionPassword = "",
-                            isEncryptionEnabled = false,
+                            syncMessage = if (isDisablingEncryption) "Senha incorreta ao desativar criptografia." else it.syncMessage,
                             decryptionErrorMessage = e.message
                         ) 
                     }
-                    saveData()
                 } else {
                     _uiState.update { 
                         it.copy(
@@ -2060,6 +2067,7 @@ class DesktopCalendarViewModel(private val scope: CoroutineScope) {
                         ) 
                     }
                 }
+            }
             }
         }
     }

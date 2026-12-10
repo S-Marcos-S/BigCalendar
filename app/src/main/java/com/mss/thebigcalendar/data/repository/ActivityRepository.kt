@@ -1,16 +1,19 @@
 package com.mss.thebigcalendar.data.repository
 
 import android.content.Context
+import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.dataStore
 import com.mss.thebigcalendar.data.model.Activity
 import com.mss.thebigcalendar.data.model.ActivityType
 import com.mss.thebigcalendar.data.model.NotificationSettings
 import com.mss.thebigcalendar.data.model.NotificationType
+import com.mss.thebigcalendar.data.model.VisibilityLevel
 import com.mss.thebigcalendar.data.model.proto.Activities
 import com.mss.thebigcalendar.data.model.proto.ActivityProto
 import com.mss.thebigcalendar.data.model.proto.ActivityTypeProto
 import com.mss.thebigcalendar.data.model.proto.NotificationSettingsProto
+import com.mss.thebigcalendar.service.RecurrenceService
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.time.LocalDate
@@ -24,6 +27,8 @@ private val Context.activitiesDataStore: DataStore<Activities> by dataStore(
 
 class ActivityRepository(private val context: Context) {
 
+    private val recurrenceService = RecurrenceService()
+
     val activities: Flow<List<Activity>> = context.activitiesDataStore.data
         .map { activitiesProto ->
             activitiesProto.activitiesList.map { proto ->
@@ -32,8 +37,8 @@ class ActivityRepository(private val context: Context) {
         }
 
     /**
-     * Carrega apenas as atividades de um mês específico
-     * Otimização para reduzir o uso de memória e melhorar performance
+     * Loads activities relevant for [yearMonth], including birthdays, imported JSON items,
+     * and recurring activities with occurrences in that month.
      */
     fun getActivitiesForMonth(yearMonth: YearMonth): Flow<List<Activity>> {
         return context.activitiesDataStore.data
@@ -41,95 +46,83 @@ class ActivityRepository(private val context: Context) {
                 val allActivities = activitiesProto.activitiesList.map { proto ->
                     proto.toActivity()
                 }
-                
-                val filteredActivities = allActivities.filter { activity ->
+
+                allActivities.filter { activity ->
                     try {
                         val activityDate = LocalDate.parse(activity.date)
-                        val isInMonth = activityDate.year == yearMonth.year && 
-                                       activityDate.month == yearMonth.month
-                        
-                        // Para aniversários e feriados JSON importados, verificar se é o mesmo mês (ignorando ano)
-                        val isSpecialOrJsonInMonth = if (activity.activityType == ActivityType.BIRTHDAY || 
-                                                        activity.location?.startsWith("JSON_IMPORTED_") == true) {
+                        val isInMonth = activityDate.year == yearMonth.year &&
+                            activityDate.month == yearMonth.month
+
+                        val isSpecialOrJsonInMonth = if (activity.activityType == ActivityType.BIRTHDAY ||
+                            activity.location?.startsWith("JSON_IMPORTED_") == true
+                        ) {
                             activityDate.month == yearMonth.month
                         } else {
-                            // Para outros tipos, verificar se está exatamente no mês solicitado
                             isInMonth
                         }
-                        
-                        // Para atividades recorrentes, verificar se há instâncias no mês
-                        val hasRecurringInstances = if (activity.recurrenceRule?.isNotEmpty() == true && 
-                                                       activity.recurrenceRule != "CUSTOM") {
+
+                        val hasRecurringInstances = if (recurrenceService.isRecurring(activity)) {
                             hasRecurringInstancesInMonth(activity, yearMonth)
                         } else {
                             false
                         }
-                        
+
                         isSpecialOrJsonInMonth || hasRecurringInstances
                     } catch (e: Exception) {
-                        android.util.Log.e("ActivityRepository", "Erro ao processar atividade: ${activity.title}", e)
+                        Log.e("ActivityRepository", "Error processing activity: ${activity.title}", e)
                         false
                     }
                 }
-                
-                filteredActivities
             }
     }
 
     /**
-     * Verifica se uma atividade recorrente tem instâncias em um mês específico
+     * Checks whether a recurring [activity] has at least one occurrence inside [yearMonth].
      */
     private fun hasRecurringInstancesInMonth(activity: Activity, yearMonth: YearMonth): Boolean {
-        try {
+        return try {
             val startDate = LocalDate.parse(activity.date)
             val monthStart = yearMonth.atDay(1)
             val monthEnd = yearMonth.atEndOfMonth()
-            
-            // Se a data de início é posterior ao fim do mês, não há instâncias
+
             if (startDate.isAfter(monthEnd)) {
                 return false
             }
-            
-            // Para atividades recorrentes, verificar se há pelo menos uma instância no mês
-            return when {
-                activity.recurrenceRule == "HOURLY" || activity.recurrenceRule?.startsWith("FREQ=HOURLY") == true -> {
-                    // Por hora: incluir se a data de início for antes ou igual ao fim do mês
-                    !startDate.isAfter(monthEnd)
+
+            val cleanRule = activity.recurrenceRule?.trim()?.removePrefix("RRULE:") ?: return false
+
+            when {
+                cleanRule == "HOURLY" || cleanRule.startsWith("FREQ=HOURLY", ignoreCase = true) -> {
+                    recurrenceService.generateRecurringInstances(activity, monthStart, monthEnd).isNotEmpty()
                 }
-                activity.recurrenceRule == "DAILY" || activity.recurrenceRule?.startsWith("FREQ=DAILY") == true -> {
-                    // Diárias só se a data de início for antes ou igual ao fim do mês
-                    !startDate.isAfter(monthEnd)
+                cleanRule == "DAILY" || cleanRule.startsWith("FREQ=DAILY", ignoreCase = true) -> {
+                    recurrenceService.generateRecurringInstances(activity, monthStart, monthEnd).isNotEmpty()
                 }
-                activity.recurrenceRule == "WEEKLY" || activity.recurrenceRule?.startsWith("FREQ=WEEKLY") == true -> {
-                    // Semanais só se houver pelo menos uma semana no mês
-                    val weeksInMonth = (monthEnd.dayOfMonth - monthStart.dayOfMonth + 1) / 7 + 1
-                    weeksInMonth > 0 && !startDate.isAfter(monthEnd)
+                cleanRule == "WEEKLY" || cleanRule.startsWith("FREQ=WEEKLY", ignoreCase = true) -> {
+                    recurrenceService.generateRecurringInstances(activity, monthStart, monthEnd).isNotEmpty()
                 }
-                activity.recurrenceRule == "MONTHLY" || activity.recurrenceRule?.startsWith("FREQ=MONTHLY") == true -> {
-                    // Mensais: há ocorrência neste mês se a data ajustada deste mês existir
-                    // e não for anterior à data de início
-                    val targetDay = kotlin.math.min(startDate.dayOfMonth, yearMonth.lengthOfMonth())
+                cleanRule == "MONTHLY" -> {
+                    val targetDay = minOf(startDate.dayOfMonth, yearMonth.lengthOfMonth())
                     val occurrenceDateThisMonth = yearMonth.atDay(targetDay)
-                    !occurrenceDateThisMonth.isBefore(startDate) &&
-                        !occurrenceDateThisMonth.isAfter(monthEnd)
+                    !occurrenceDateThisMonth.isBefore(startDate) && !occurrenceDateThisMonth.isAfter(monthEnd)
                 }
-                activity.recurrenceRule == "YEARLY" || activity.recurrenceRule?.startsWith("FREQ=YEARLY") == true -> {
-                    // Anuais só se for do mesmo mês
+                cleanRule == "YEARLY" -> {
                     startDate.month == yearMonth.month
                 }
-                else -> {
-                    // Para regras complexas, não incluir automaticamente
-                    false
+                cleanRule.contains("FREQ=", ignoreCase = true) -> {
+                    recurrenceService.generateRecurringInstances(activity, monthStart, monthEnd).isNotEmpty()
                 }
+                else -> false
             }
         } catch (e: Exception) {
-            android.util.Log.e("ActivityRepository", "Erro ao verificar atividade recorrente: ${activity.title}", e)
-            return false
+            Log.e("ActivityRepository", "Error checking recurring activity: ${activity.title}", e)
+            false
         }
     }
 
     /**
-     * Carrega atividades para um período específico (útil para visualização mensal)
+     * Loads activities falling within [[startDate], [endDate]].
+     * Handles birthdays across arbitrary year ranges and leap-day (Feb 29) birthdays safely.
      */
     fun getActivitiesForPeriod(startDate: LocalDate, endDate: LocalDate): Flow<List<Activity>> {
         return context.activitiesDataStore.data
@@ -140,17 +133,18 @@ class ActivityRepository(private val context: Context) {
                     try {
                         val activityDate = LocalDate.parse(activity.date)
                         val isInPeriod = !activityDate.isBefore(startDate) && !activityDate.isAfter(endDate)
-                        
-                        // Para aniversários, verificar se está no período (ignorando ano)
-                        val isBirthdayInPeriod = if (activity.activityType == ActivityType.BIRTHDAY) {
-                            val birthdayInYear = LocalDate.of(startDate.year, activityDate.month, activityDate.dayOfMonth)
-                            !birthdayInYear.isBefore(startDate) && !birthdayInYear.isAfter(endDate)
+
+                        if (activity.activityType == ActivityType.BIRTHDAY) {
+                            (startDate.year..endDate.year).any { year ->
+                                val monthLength = activityDate.month.length(java.time.Year.isLeap(year.toLong()))
+                                val day = minOf(activityDate.dayOfMonth, monthLength)
+                                val birthdayInYear = LocalDate.of(year, activityDate.month, day)
+                                !birthdayInYear.isBefore(startDate) && !birthdayInYear.isAfter(endDate)
+                            }
                         } else {
                             isInPeriod
                         }
-                        
-                        isBirthdayInPeriod
-                    } catch (e: Exception) {
+                    } catch (_: Exception) {
                         false
                     }
                 }
@@ -228,17 +222,17 @@ class ActivityRepository(private val context: Context) {
     }
 
     /**
-     * Remove todas as atividades JSON importadas de um calendário específico
+     * Removes imported JSON activities belonging to [calendarTitle] and [calendarColor].
      */
     suspend fun deleteJsonActivitiesByCalendar(calendarTitle: String, calendarColor: String) {
         context.activitiesDataStore.updateData { currentActivities ->
             val newActivities = currentActivities.toBuilder()
+            val expectedLocation = "JSON_IMPORTED_$calendarTitle"
             val activitiesToKeep = currentActivities.activitiesList.filter { activity ->
                 val isJsonImported = activity.location?.startsWith("JSON_IMPORTED_") == true
-                val isFromThisCalendar = activity.categoryColor == calendarColor
-                
-                // Manter atividade se NÃO for JSON importada OU se for de outro calendário
-                !isJsonImported || !isFromThisCalendar
+                val matchesTitle = activity.location == expectedLocation
+                val matchesLegacyColorOnly = activity.location == "JSON_IMPORTED_" && activity.categoryColor == calendarColor
+                !isJsonImported || (!matchesTitle && !matchesLegacyColorOnly)
             }
             newActivities.clearActivities()
             newActivities.addAllActivities(activitiesToKeep)
@@ -275,13 +269,27 @@ class ActivityRepository(private val context: Context) {
     }
 
     private fun ActivityProto.toActivity(): Activity {
+        val parsedStartTime = this.startTime.takeIf { it.isNotEmpty() }?.let {
+            try {
+                LocalTime.parse(it)
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val parsedEndTime = this.endTime.takeIf { it.isNotEmpty() }?.let {
+            try {
+                LocalTime.parse(it)
+            } catch (_: Exception) {
+                null
+            }
+        }
         return Activity(
             id = this.id,
             title = this.title,
             description = this.description.takeIf { it.isNotEmpty() },
             date = this.date,
-            startTime = this.startTime.takeIf { it.isNotEmpty() }?.let { LocalTime.parse(it) },
-            endTime = this.endTime.takeIf { it.isNotEmpty() }?.let { LocalTime.parse(it) },
+            startTime = parsedStartTime,
+            endTime = parsedEndTime,
             isAllDay = this.isAllDay,
             location = this.location.takeIf { it.isNotEmpty() },
             categoryColor = this.categoryColor,
@@ -291,9 +299,9 @@ class ActivityRepository(private val context: Context) {
             isCompleted = this.isCompleted,
             isFromGoogle = this.isFromGoogle,
             visibility = try {
-                com.mss.thebigcalendar.data.model.VisibilityLevel.valueOf(this.visibility)
-            } catch (e: Exception) {
-                com.mss.thebigcalendar.data.model.VisibilityLevel.LOW
+                VisibilityLevel.valueOf(this.visibility)
+            } catch (_: Exception) {
+                VisibilityLevel.LOW
             },
             showInCalendar = this.showInCalendar,
             excludedDates = this.excludedDatesList.toList(),
@@ -320,10 +328,10 @@ class ActivityRepository(private val context: Context) {
             ActivityTypeProto.TASK -> ActivityType.TASK
             ActivityTypeProto.NOTE -> ActivityType.NOTE
             ActivityTypeProto.BIRTHDAY -> ActivityType.BIRTHDAY
-            else -> ActivityType.EVENT // Fallback for unrecognized enum values
+            else -> ActivityType.EVENT
         }
     }
-    
+
     private fun NotificationSettings.toProto(): NotificationSettingsProto {
         return NotificationSettingsProto.newBuilder()
             .setIsEnabled(this.isEnabled)
@@ -332,22 +340,22 @@ class ActivityRepository(private val context: Context) {
             .setCustomMinutesBefore(this.customMinutesBefore ?: 0)
             .build()
     }
-    
+
     private fun NotificationSettingsProto.toNotificationSettings(): NotificationSettings {
         val notificationType = try {
             NotificationType.valueOf(this.notificationType)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             NotificationType.FIFTEEN_MINUTES_BEFORE
         }
-        
+
         val notificationTime = this.notificationTime.takeIf { it.isNotEmpty() }?.let {
             try {
                 LocalTime.parse(it)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 null
             }
         }
-        
+
         return NotificationSettings(
             isEnabled = this.isEnabled,
             notificationTime = notificationTime,

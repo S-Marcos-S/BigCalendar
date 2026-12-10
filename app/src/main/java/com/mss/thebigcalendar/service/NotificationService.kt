@@ -329,28 +329,23 @@ class NotificationService(
         val notificationTime = calculateNotificationTime(activity)
         val triggerTime = getTriggerTime(activity.date, notificationTime)
         
-        // Se o triggerTime estiver no passado e a atividade for recorrente (e for a atividade base)
-        if (triggerTime <= System.currentTimeMillis() && 
-            activity.recurrenceRule != null && 
-            activity.recurrenceRule != "NONE" && 
-            activity.recurrenceRule.isNotEmpty() && 
-            !activity.id.contains("_")
+        if (triggerTime <= System.currentTimeMillis() &&
+            !activity.recurrenceRule.isNullOrEmpty() &&
+            activity.recurrenceRule != "NONE" &&
+            !RecurrenceIdParser.isRecurringInstanceId(activity.id)
         ) {
-            // Cancelar notificação anterior se existir
             cancelActivityNotifications(activity)
 
-            val recurrenceService = com.mss.thebigcalendar.service.RecurrenceService()
+            val recurrenceService = RecurrenceService()
             val baseDate = try {
                 java.time.LocalDate.parse(activity.date)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 java.time.LocalDate.now()
             }
-            
-            // Gerar instâncias para os próximos 2 anos
+
             val nextTwoYears = java.time.LocalDate.now().plusYears(2)
             val instances = recurrenceService.generateRecurringInstances(activity, baseDate, nextTwoYears)
-            
-            // Encontrar a primeira ocorrência futura ativa (que não esteja nas exclusões de datas/instâncias)
+
             val nextFutureInstance = instances
                 .filter { instance ->
                     val instanceNotificationTime = calculateNotificationTime(instance)
@@ -361,33 +356,28 @@ class NotificationService(
                     val instanceNotificationTime = calculateNotificationTime(instance)
                     getTriggerTime(instance.date, instanceNotificationTime)
                 }
-                
+
             if (nextFutureInstance != null) {
-                android.util.Log.d("NotificationService", "⏰ Agendando próxima ocorrência futura para atividade recorrente: ${nextFutureInstance.title} em ${nextFutureInstance.date}")
+                Log.d(TAG, "Scheduling next future recurring occurrence: ${nextFutureInstance.title} on ${nextFutureInstance.date}")
                 scheduleNotification(nextFutureInstance)
                 return
             }
         }
-        
-        // Cancelar notificação anterior se existir
+
+        // Cancel any stale notification before scheduling
         cancelActivityNotifications(activity)
-        
-        // ✅ Criar intent para exibir a notificação visual
-        // Para atividades recorrentes, usar o ID da instância específica
-        val activityIdForNotification = if (activity.id.contains("_")) {
-            // Já é uma instância específica
+
+        val activityIdForNotification = if (RecurrenceIdParser.isRecurringInstanceId(activity.id)) {
             activity.id
         } else {
-            // É uma atividade base, criar ID da instância específica
-            // Para atividades HOURLY, incluir o horário no ID
-            if (activity.recurrenceRule?.startsWith("FREQ=HOURLY") == true && activity.startTime != null) {
-                val timeString = activity.startTime.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
-                "${activity.id}_${activity.date}_${timeString}"
+            val isHourly = activity.recurrenceRule?.removePrefix("RRULE:")?.startsWith("FREQ=HOURLY", ignoreCase = true) == true
+            if (isHourly && activity.startTime != null) {
+                RecurrenceIdParser.buildInstanceId(activity.id, activity.date, activity.startTime)
             } else {
-                "${activity.id}_${activity.date}"
+                RecurrenceIdParser.buildInstanceId(activity.id, activity.date)
             }
         }
-        
+
         val intent = Intent(context, NotificationReceiver::class.java).apply {
             action = ACTION_VIEW_ACTIVITY
             putExtra(EXTRA_ACTIVITY_ID, activityIdForNotification)
@@ -401,7 +391,7 @@ class NotificationService(
             context,
             activityIdForNotification.hashCode(),
             intent,
-            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         
@@ -474,115 +464,81 @@ class NotificationService(
      * Cancela uma notificação agendada e a notificação atual
      */
     fun cancelNotification(activityId: String) {
-        Log.d(TAG, "🔔 Cancelando notificação para atividade: $activityId")
-        Log.d(TAG, "🔔 CANCELAMENTO DE NOTIFICAÇÃO INICIADO!")
-        
-        // Cancelar no AlarmManager:
-        // 1. Com ACTION_VIEW_ACTIVITY (ação usada ao agendar no scheduleNotification)
+        Log.d(TAG, "Cancelling notification for activity: $activityId")
+
+        val cancelFlags = PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+
         val intentWithAction = Intent(context, NotificationReceiver::class.java).apply {
             action = ACTION_VIEW_ACTIVITY
         }
-        val pendingIntentWithAction = PendingIntent.getBroadcast(
-            context,
-            activityId.hashCode(),
-            intentWithAction,
-            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
-        )
-        alarmManager.cancel(pendingIntentWithAction)
+        PendingIntent.getBroadcast(context, activityId.hashCode(), intentWithAction, cancelFlags)?.let {
+            alarmManager.cancel(it)
+            it.cancel()
+        }
 
-        // 2. Sem action (fallback de compatibilidade com alarmes legados)
         val intentWithoutAction = Intent(context, NotificationReceiver::class.java)
-        val pendingIntentWithoutAction = PendingIntent.getBroadcast(
-            context,
-            activityId.hashCode(),
-            intentWithoutAction,
-            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
-        )
-        alarmManager.cancel(pendingIntentWithoutAction)
-        
-        // Se activityId contiver '_', cancelar também para o baseId
-        if (activityId.contains("_")) {
-            val baseId = activityId.split("_")[0]
+        PendingIntent.getBroadcast(context, activityId.hashCode(), intentWithoutAction, cancelFlags)?.let {
+            alarmManager.cancel(it)
+            it.cancel()
+        }
+
+        val parsed = RecurrenceIdParser.parse(activityId)
+        val baseId = parsed?.baseId ?: activityId
+
+        if (parsed != null) {
             val baseIntentWithAction = Intent(context, NotificationReceiver::class.java).apply {
                 action = ACTION_VIEW_ACTIVITY
             }
-            val basePendingIntentWithAction = PendingIntent.getBroadcast(
-                context,
-                baseId.hashCode(),
-                baseIntentWithAction,
-                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
-            )
-            alarmManager.cancel(basePendingIntentWithAction)
+            PendingIntent.getBroadcast(context, baseId.hashCode(), baseIntentWithAction, cancelFlags)?.let {
+                alarmManager.cancel(it)
+                it.cancel()
+            }
 
             val baseIntentWithoutAction = Intent(context, NotificationReceiver::class.java)
-            val basePendingIntentWithoutAction = PendingIntent.getBroadcast(
-                context,
-                baseId.hashCode(),
-                baseIntentWithoutAction,
-                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
-            )
-            alarmManager.cancel(basePendingIntentWithoutAction)
-            Log.d(TAG, "🔔 Alarmes base e instância cancelados para: $activityId e $baseId")
-        } else {
-            Log.d(TAG, "🔔 Alarme cancelado para: $activityId")
+            PendingIntent.getBroadcast(context, baseId.hashCode(), baseIntentWithoutAction, cancelFlags)?.let {
+                alarmManager.cancel(it)
+                it.cancel()
+            }
         }
-        
-        // ✅ CANCELAR WORKMANAGER BACKUP
+
         try {
             androidx.work.WorkManager.getInstance(context).cancelUniqueWork("notification_${activityId}")
-            if (activityId.contains("_")) {
-                val baseId = activityId.split("_")[0]
+            if (parsed != null) {
                 androidx.work.WorkManager.getInstance(context).cancelUniqueWork("notification_${baseId}")
             }
-            Log.d(TAG, "🔔 WorkManager backup cancelado para: $activityId")
         } catch (e: Exception) {
-            Log.e(TAG, "🔔 Erro ao cancelar WorkManager backup", e)
+            Log.e(TAG, "Error cancelling WorkManager backup", e)
         }
-        
-        // Cancelar a notificação atual (se estiver sendo exibida)
+
         val notificationId = activityId.hashCode()
-        Log.d(TAG, "🔔 Cancelando notificação com ID: $notificationId")
         notificationManager.cancel(notificationId)
-        
-        // Tentar cancelar também com IDs alternativos (para casos de instâncias recorrentes)
-        val baseId = if (activityId.contains("_")) {
-            activityId.split("_")[0]
-        } else {
-            activityId
-        }
+
         val baseNotificationId = baseId.hashCode()
         if (baseNotificationId != notificationId) {
-            Log.d(TAG, "🔔 Cancelando também notificação base com ID: $baseNotificationId")
             notificationManager.cancel(baseNotificationId)
         }
-        
-        Log.d(TAG, "🔔 Notificação e alarme cancelados com sucesso")
     }
 
     /**
-     * Cancela todas as notificações de uma atividade específica, incluindo
-     * variações com data e horário no ID, além de instâncias recorrentes.
+     * Cancels all scheduled notifications for [activity], including date/time variants
+     * and recurring occurrences.
      */
     fun cancelActivityNotifications(activity: Activity) {
-        Log.d(TAG, "🔔 Cancelando todas as notificações da atividade: ${activity.title} (ID: ${activity.id}, Data: ${activity.date})")
-        
-        // 1. Cancelar usando o ID direto da atividade
+        Log.d(TAG, "Cancelling all notifications for activity: ${activity.title} (ID: ${activity.id})")
+
         cancelNotification(activity.id)
-        
-        // 2. Cancelar o ID formatado com a data: "${activity.id}_${activity.date}"
-        if (!activity.id.contains("_")) {
-            cancelNotification("${activity.id}_${activity.date}")
+
+        val parsed = RecurrenceIdParser.parse(activity.id)
+        if (parsed == null) {
+            cancelNotification(RecurrenceIdParser.buildInstanceId(activity.id, activity.date))
             if (activity.startTime != null) {
-                val timeString = activity.startTime.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
-                cancelNotification("${activity.id}_${activity.date}_${timeString}")
+                cancelNotification(RecurrenceIdParser.buildInstanceId(activity.id, activity.date, activity.startTime))
             }
         } else {
-            val baseId = activity.id.split("_")[0]
-            cancelNotification(baseId)
+            cancelNotification(parsed.baseId)
         }
-        
-        // 3. Se for atividade recorrente, cancelar todas as instâncias recorrentes
-        val recurrenceService = com.mss.thebigcalendar.service.RecurrenceService()
+
+        val recurrenceService = RecurrenceService()
         if (recurrenceService.isRecurring(activity)) {
             cancelAllRecurringNotifications(activity)
         }

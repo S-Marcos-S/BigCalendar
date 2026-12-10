@@ -1029,4 +1029,18 @@
     <string name="app_version_section">Atualizações do aplicativo</string>
     <string name="app_current_version_format">Versão atual: %1$s</string>
     <string name="revert_completion">Reverter conclusão</string>
+
+    <!-- Google Sync & Encryption -->
+    <string name="more_info_encryption">Mais informações sobre criptografia de dados</string>
+    <string name="sync_step_quick">Sincronizando mês atual…</string>
+    <string name="sync_step_processing">Processando eventos…</string>
+    <string name="sync_step_saving">Salvando eventos…</string>
+    <string name="sync_step_quick_done">Sincronização rápida concluída</string>
+    <string name="sync_step_background">Sincronizando resto do ano…</string>
+    <string name="sync_step_processing_remaining">Processando eventos restantes…</string>
+    <string name="sync_step_saving_remaining">Salvando eventos restantes…</string>
+    <string name="sync_step_completed">Sincronização concluída</string>
+    <string name="untitled_event">Sem título</string>
+    <string name="cloud_sync_encrypted_password_required">Sincronização em nuvem está criptografada, mas nenhuma senha está configurada localmente.</string>
+    <string name="cloud_sync_decryption_failed">Senha incorreta ao descriptografar dados de sincronização em nuvem.</string>
 </resources>

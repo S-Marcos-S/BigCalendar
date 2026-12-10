@@ -69,7 +69,7 @@ fun SyncSettingsScreen(
     onConfirmDecryption: (String) -> Unit = {},
     onDismissDecryption: () -> Unit = {}
 ) {
-    Log.d("SyncSettingsScreen", "📱 SyncSettingsScreen iniciada")
+    Log.d("SyncSettingsScreen", "SyncSettingsScreen opened")
 
     var showPasswordDialog by remember { mutableStateOf(false) }
     var showDisableConfirmDialog by remember { mutableStateOf(false) }
@@ -344,7 +344,7 @@ fun SyncSettingsScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Info,
-                                contentDescription = "Mais informações sobre criptografia de dados",
+                                contentDescription = stringResource(id = R.string.more_info_encryption),
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -591,6 +591,7 @@ fun SyncSettingsScreen(
             if (showDecryptionDialog) {
                 var decryptionPassword by remember { mutableStateOf("") }
                 var decryptionError by remember { mutableStateOf<String?>(null) }
+                val emptyPasswordErrorMsg = stringResource(id = R.string.encryption_password_empty)
                 
                 androidx.compose.material3.AlertDialog(
                     onDismissRequest = onDismissDecryption,
@@ -629,7 +630,7 @@ fun SyncSettingsScreen(
                         androidx.compose.material3.TextButton(
                             onClick = {
                                 if (decryptionPassword.isEmpty()) {
-                                    decryptionError = "A senha não pode ser vazia!"
+                                    decryptionError = emptyPasswordErrorMsg
                                 } else {
                                     onConfirmDecryption(decryptionPassword)
                                 }

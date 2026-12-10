@@ -257,9 +257,46 @@ class GeminiSchedulerWorker(
                     }
 
                 if (target != null) {
-                    val completed = target.copy(isCompleted = true, lastModified = System.currentTimeMillis())
-                    CompletedActivityRepository(applicationContext).addCompletedActivity(completed)
-                    activityRepository.saveActivity(completed)
+                    val now = System.currentTimeMillis()
+                    if (recurrenceService.isRecurring(target)) {
+                        val isHourly = target.recurrenceRule?.removePrefix("RRULE:")?.startsWith("FREQ=HOURLY", ignoreCase = true) == true
+                        val syntheticInstanceId = if (isHourly) {
+                            com.mss.thebigcalendar.service.RecurrenceIdParser.buildInstanceId(
+                                target.id,
+                                target.date,
+                                target.startTime ?: java.time.LocalTime.of(0, 0)
+                            )
+                        } else {
+                            com.mss.thebigcalendar.service.RecurrenceIdParser.buildInstanceId(target.id, target.date)
+                        }
+                        val completedInstance = target.copy(
+                            id = syntheticInstanceId,
+                            isCompleted = true,
+                            showInCalendar = false,
+                            lastModified = now
+                        )
+                        CompletedActivityRepository(applicationContext).addCompletedActivity(completedInstance)
+                        val updatedBase = if (isHourly) {
+                            target.copy(
+                                excludedInstances = (target.excludedInstances + syntheticInstanceId).distinct(),
+                                lastModified = now
+                            )
+                        } else {
+                            target.copy(
+                                excludedDates = (target.excludedDates + target.date).distinct(),
+                                lastModified = now
+                            )
+                        }
+                        activityRepository.saveActivity(updatedBase)
+                    } else {
+                        val completed = target.copy(
+                            isCompleted = true,
+                            showInCalendar = false,
+                            lastModified = now
+                        )
+                        CompletedActivityRepository(applicationContext).addCompletedActivity(completed)
+                        activityRepository.deleteActivity(target.id)
+                    }
                     notificationService.cancelActivityNotifications(target)
                 }
             }

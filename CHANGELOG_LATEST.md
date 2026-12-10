@@ -1,6 +1,7 @@
-### Big Calendar v1.8.17
-- Substituicao completa do Firebase por telemetria opt-in open-source com Aptabase e GlitchTip/Sentry SDK.
-- Criptografia reforcada para PBKDF2-HMAC-SHA256 com 210.000 iteracoes (mantendo compatibilidade com backups antigos) e armazenamento local seguro via AndroidKeyStore.
-- Bloqueio de escrita em texto plano em TBCalendar_Sync_Data.json quando a criptografia estiver ativada, mantendo sincronizacao local autenticada via Binder IPC.
-- Endurecimento de seguranca: allowBackup desativado, configuracao HTTPS estrita, API key via cabecalho HTTP e reducao de superficies exportadas.
+### Big Calendar v1.8.18
+- Implemented real background Google Calendar and Drive sync in GoogleCalendarSyncWorker and unified manual sync.
+- Fixed recurring event ID parsing (RecurrenceIdParser), RRULE handling, leap-year Feb 29 recurrence, and BYDAY weekly intervals.
+- Preserved local activity metadata during Google Calendar sync, stopped deleting Google events on local completion, and added HTTP 410 incremental sync fallback.
+- Hardened Drive sync concurrency, atomic Proto DataStore updates, timestamped deletion conflict resolution, and encryption password retention on decryption errors.
+- Added full trash/completed metadata preservation, fixed ViewModel collector leaks, NotificationWorker trigger timing, DatePicker UTC offset, and updated ARCHITECTURE.md.
 ---

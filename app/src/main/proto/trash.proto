@@ -17,6 +17,13 @@ message TrashActivityProto {
   string deleted_by = 4;
 }
 
+message TrashNotificationSettingsProto {
+  bool is_enabled = 1;
+  string notification_time = 2;
+  string notification_type = 3;
+  int32 custom_minutes_before = 4;
+}
+
 message TrashActivityDataProto {
   string id = 1;
   string title = 2;
@@ -30,8 +37,15 @@ message TrashActivityDataProto {
   TrashActivityTypeProto activity_type = 10;
   string recurrence_rule = 11;
   bool is_completed = 12;
-  bool show_in_calendar = 13; // Novo campo para controlar se a atividade aparece no calendário
+  bool show_in_calendar = 13;
   int64 last_modified = 14;
+  bool is_from_google = 15;
+  string visibility = 16;
+  TrashNotificationSettingsProto notification_settings = 17;
+  repeated string excluded_dates = 18;
+  repeated string excluded_instances = 19;
+  string wikipedia_link = 20;
+  bool rollover = 21;
 }
 
 enum TrashActivityTypeProto {

@@ -1,73 +1,78 @@
 # Funcionamento da Sincronização com o Google
 
-Este documento descreve detalhadamente o funcionamento da lógica de autenticação do Google, o serviço de backup e a sincronização progressiva de eventos com a API do Google Agenda no aplicativo TheBigCalendar.
+Este documento descreve o funcionamento da autenticação do Google, do serviço de backup/sincronização no Google Drive (`appDataFolder`), da sincronização progressiva com a Google Calendar API e do worker periódico em segundo plano no Big Calendar.
+
+Para uma visão completa de como todos os módulos e camadas do aplicativo se encaixam, consulte também [ARCHITECTURE.md](../ARCHITECTURE.md).
 
 ---
 
-## 1. Autenticação com o Google
-A autenticação do usuário utiliza a biblioteca do Google Play Services (`GoogleSignIn`) para obter uma conta de login ativa com escopos específicos do Google Agenda e do Google Drive (AppFolder).
+## 1. Autenticação com o Google (`GoogleAuthService`)
 
-### Localização do Código
-- **Arquivo**: [GoogleAuthService.kt](file:///home/marcos/kotlin_projects/TheBigCalendar/app/src/main/java/com/mss/thebigcalendar/service/GoogleAuthService.kt)
-- **Instanciação**: Linhas 14 a 31
-  - Instancia `GoogleSignInOptions` com o ID do cliente Web (`webClientId = "662891819317-lngjv15bpi5v5asttejhmc1rlaoatefd.apps.googleusercontent.com"`) e adiciona os seguintes escopos:
-    - `CalendarScopes.CALENDAR`
-    - `CalendarScopes.CALENDAR_EVENTS`
-    - `DriveScopes.DRIVE_APPDATA`
-- **Fluxo de Login**: Linhas 33 a 45
-  - `getSignInIntent()` obtém a `Intent` que dispara a janela de login padrão do Google no dispositivo Android.
-  - `handleSignInResult()` decodifica a tarefa (`Task<GoogleSignInAccount>`) e retorna o objeto `GoogleSignInAccount` em caso de sucesso.
-- **Desconexão**: Linhas 47 a 51
-  - `signOut()` chama a desconexão assíncrona da conta do Google.
+A autenticação utiliza `GoogleSignIn` para obter a conta ativa do usuário com os escopos mínimos necessários para Agenda e pasta oculta do aplicativo no Drive:
+
+- **Arquivo:** [GoogleAuthService.kt](../app/src/main/java/com/mss/thebigcalendar/service/GoogleAuthService.kt)
+- **Escopos solicitados:**
+  - `CalendarScopes.CALENDAR`
+  - `CalendarScopes.CALENDAR_EVENTS`
+  - `DriveScopes.DRIVE_APPDATA`
+- **Operações:** `getSignInIntent()`, `handleSignInResult()`, `getLastSignedInAccount()` e `signOut()`.
 
 ---
 
-## 2. Serviço de Drive e Backup (`GoogleDriveService`)
-O aplicativo utiliza uma pasta oculta específica do aplicativo no Google Drive (`appDataFolder`) para salvar o arquivo de sincronização criptografado ou em texto claro `TBCalendar_Sync_Data.json`.
+## 2. Sincronização com o Google Agenda (`ProgressiveSyncService`)
 
-### Localização do Código
-- **Arquivo**: [GoogleDriveService.kt](file:///home/marcos/kotlin_projects/TheBigCalendar/app/src/main/java/com/mss/thebigcalendar/service/GoogleDriveService.kt)
-- **Instanciação do Cliente Drive**: Linhas 17 a 32
-  - Configura a credencial baseada no token OAuth2 utilizando `GoogleAccountCredential.usingOAuth2` com escopo `DriveScopes.DRIVE_APPDATA`.
-- **Upload do Arquivo**: Linhas 38 a 50
-  - `uploadBackupFile()` cria ou sobrescreve o arquivo na pasta oculta `appDataFolder` contendo as propriedades adicionais da quantidade de atividades de backup.
-- **Listagem e Download**: Linhas 52 a 66
-  - `getBackupFiles()` lista os arquivos de backup ordenados por data de criação.
-  - `downloadBackupFile()` e `deleteBackupFile()` realizam o download e a exclusão do arquivo pelo `fileId`.
+- **Arquivo:** [ProgressiveSyncService.kt](../app/src/main/java/com/mss/thebigcalendar/service/ProgressiveSyncService.kt)
+- **Serviço de cliente:** [GoogleCalendarService.kt](../app/src/main/java/com/mss/thebigcalendar/service/GoogleCalendarService.kt)
 
----
+### 2.1. Fluxo em Duas Fases (`syncProgressively`)
+1. **Fase 1 (`performQuickSync`):**
+   - Sincroniza a janela prioritária de 1 mês anterior até 2 meses seguintes.
+   - Descobre calendários de aniversários e contatos dinamicamente via `calendarList().list()` (`fetchBirthdayEvents`), além de consultar `addressbook#contacts@group.v.calendar.google.com` com paginação.
+2. **Fase 2 (`performBackgroundSync`):**
+   - Sincroniza o restante da janela anual (`+2` a `+12` meses e `-12` a `-1` meses).
 
-## 3. Lógica de Sincronização Progressiva com o Google Agenda
-Para otimizar o consumo de dados móveis, performance de processamento e limites de quota da API do Google Agenda, a sincronização é dividida em duas fases principais.
+### 2.2. Busca Incremental e Fallback (`fetchEventsForPeriod`)
+- Utiliza `setUpdatedMin(lastSyncTime)` combinado com `setShowDeleted(true)` para receber apenas eventos criados, alterados ou cancelados desde a última sincronização (`SyncRepository`).
+- Se a API retornar **HTTP 410 Gone** (`updatedMin` expirado), o serviço executa fallback automático para busca completa no período.
 
-### Localização do Código
-- **Arquivo**: [ProgressiveSyncService.kt](file:///home/marcos/kotlin_projects/TheBigCalendar/app/src/main/java/com/mss/thebigcalendar/service/ProgressiveSyncService.kt)
-
-### Fluxo da Sincronização Progressiva (`syncProgressively`)
-- **Fase 1 (Sincronização Rápida - `performQuickSync`)**: Linhas 73 a 172
-  - Sincroniza prioritariamente a faixa crítica do calendário: o mês anterior, o mês atual e os dois meses seguintes (linhas 88 a 90).
-  - Executa consultas rápidas à API e insere/atualiza essas atividades locais imediatamente para o usuário ver os dados o quanto antes.
-  - Sincroniza aniversários dos contatos especiais do celular (`contacts` e `birthdays`) (linhas 400 a 420).
-- **Fase 2 (Sincronização em Background - `performBackgroundSync`)**: Linhas 177 a 279
-  - Busca os eventos remanescentes do resto do ano (de 2 a 12 meses futuros e 1 a 12 meses passados) sem travar a interface visual do usuário.
-
-### Sincronização Incremental (`fetchEventsForPeriod`)
-- **Linhas**: 284 a 345
-- Utiliza a propriedade `setUpdatedMin` da API do Google Calendar informando o timestamp da última sincronização bem-sucedida obtida do `SyncRepository`. Isso garante que apenas eventos modificados ou novos desde o último ciclo de sincronização sejam transferidos da nuvem para o celular.
-
-### Conversão de Dados (`convertEventsToActivities`)
-- **Linhas**: 350 a 395
-- Mapeia o formato do evento do Google (`com.google.api.services.calendar.model.Event`) para o modelo local `Activity` do aplicativo.
-- Detecta aniversários automaticamente baseado no fato de ser um evento de dia inteiro com título ou descrição contendo "aniversário" ou "birthday" (linhas 425 a 430).
+### 2.3. Conversão, Proteção de Metadados e Regras RFC 5545
+- `convertEventsToActivities`:
+  - Ignora eventos cujo `id` esteja na lixeira (`DeletedActivityRepository`) ou já tenha sido concluído (`CompletedActivityRepository`).
+  - Preserva metadados locais de eventos existentes (configurações de notificação, visibilidade, `rollover`, `showInCalendar`, `excludedDates`, `excludedInstances` e cor personalizada).
+  - Normaliza regras `RRULE:` via `RecurrenceService.normalizeRecurrenceRule()`.
+- No sentido inverso (`CalendarViewModel.insertGoogleCalendarEvent` e `updateGoogleCalendarEvent`):
+  - Eventos de dia inteiro utilizam `end.date` exclusivo (`date + 1 dia`) conforme especificação da Google Calendar API.
+  - Regras de recorrência são convertidas com `RecurrenceService.toGoogleRRule()`.
+  - Concluir uma tarefa localmente no Big Calendar **não** exclui o evento no Google Agenda; a remoção remota ocorre somente em exclusões explícitas.
 
 ---
 
-## 4. Sincronização Manual / Automática
-No ViewModel, a sincronização pode ser chamada manualmente pelo usuário ou executada em segundo plano automaticamente via worker.
+## 3. Backup e Sincronização Cross-Device no Google Drive (`GoogleDriveService` e `BackupService`)
 
-### Localização do Código
-- **Arquivo**: [CalendarViewModel.kt](file:///home/marcos/kotlin_projects/TheBigCalendar/app/src/main/java/com/mss/thebigcalendar/ui/viewmodel/CalendarViewModel.kt)
-- **Função**: `syncActivitiesWithCloud(providedPassword: String?)` (linhas 3048 a 3090)
-  - Chama a sincronização das atividades e lida com exceções de descriptografia (`DecryptionRequiredException`, `DecryptionFailedException`) mostrando o diálogo de senha na tela do celular se necessário.
-- **Função**: `scheduleAutomaticSync()` (linhas 3149 a 3169)
-  - Agenda uma sincronização diária periódica em segundo plano utilizando `WorkManager` e a classe `GoogleCalendarSyncWorker`, configurada para rodar apenas quando houver conexão com a internet ativa.
+- **Arquivos:**
+  - [GoogleDriveService.kt](../app/src/main/java/com/mss/thebigcalendar/service/GoogleDriveService.kt)
+  - [BackupService.kt](../app/src/main/java/com/mss/thebigcalendar/data/service/BackupService.kt)
+  - [DesktopCalendarViewModel.kt](../desktop/src/desktopMain/kotlin/DesktopCalendarViewModel.kt)
+
+### 3.1. Backups Manuais e Automáticos
+- Os backups manuais/automáticos (`TBCalendar_Backup_*.json`) são salvos no espaço isolado `appDataFolder` do Google Drive (ou via SAF localmente), com suporte a limpeza automática (`pruneCloudBackups` / `pruneLocalBackups`) e criptografia zero-knowledge AES-256-GCM (`CryptoHelper`).
+
+### 3.2. Sincronização Unificada (`TBCalendar_Sync_Data.json`)
+- Protegida por `cloudSyncMutex` contra execuções paralelas.
+- Busca o arquivo mais recente (`trashed = false`, ordenado por `modifiedTime desc`) no `appDataFolder`.
+- Se criptografado, descriptografa com a senha local armazenada no `SecretStorage` (`AndroidKeyStore`) ou solicita senha ao usuário sem apagar a configuração de criptografia caso a senha informada esteja errada.
+- Executa `mergeSyncState`:
+  - Filtra itens JSON importados (`JSON_IMPORTED_*`) para que permaneçam estritamente locais.
+  - Resolve conflitos de edição por `lastModified` e conflitos entre exclusão e restauração usando `deletedActivityTimestamps`.
+  - Persiste o resultado localmente de forma atômica (`replaceAllActivities`, `replaceAllCompletedActivities`, `replaceAllDeletedActivities`).
+  - Atualiza a lista de dispositivos sincronizados (`devices`) nos últimos 30 dias e envia o JSON consolidado de volta ao Drive.
+
+---
+
+## 4. Sincronização Manual e Periódica em Segundo Plano
+
+- **Manual (`CalendarViewModel.onManualSync` / `syncGoogleCalendarSimple`):**
+  - Executa primeiro a sincronização do Google Agenda (`ProgressiveSyncService`) e em seguida a sincronização cross-device no Google Drive (`BackupService.syncActivitiesWithCloud`).
+- **Automática (`GoogleCalendarSyncWorker`):**
+  - Arquivo: [GoogleCalendarSyncWorker.kt](../app/src/main/java/com/mss/thebigcalendar/worker/GoogleCalendarSyncWorker.kt)
+  - Agendado via `WorkManager.enqueueUniquePeriodicWork` com frequência diária e restrição de rede conectada (`NetworkType.CONNECTED`), executando tanto `ProgressiveSyncService` quanto `BackupService.syncActivitiesWithCloud`.

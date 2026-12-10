@@ -1000,4 +1000,18 @@
     <string name="app_version_section">Application updates</string>
     <string name="app_current_version_format">Current version: %1$s</string>
     <string name="revert_completion">Undo completion</string>
+
+    <!-- Google Sync & Encryption -->
+    <string name="more_info_encryption">More information about data encryption</string>
+    <string name="sync_step_quick">Syncing current month…</string>
+    <string name="sync_step_processing">Processing events…</string>
+    <string name="sync_step_saving">Saving events…</string>
+    <string name="sync_step_quick_done">Quick sync completed</string>
+    <string name="sync_step_background">Syncing remaining year…</string>
+    <string name="sync_step_processing_remaining">Processing remaining events…</string>
+    <string name="sync_step_saving_remaining">Saving remaining events…</string>
+    <string name="sync_step_completed">Sync completed</string>
+    <string name="untitled_event">Untitled</string>
+    <string name="cloud_sync_encrypted_password_required">Cloud sync data is encrypted, but no password is configured locally.</string>
+    <string name="cloud_sync_decryption_failed">Incorrect password while decrypting cloud sync data.</string>
 </resources>

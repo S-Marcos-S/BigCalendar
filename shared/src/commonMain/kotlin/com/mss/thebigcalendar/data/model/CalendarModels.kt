@@ -11,7 +11,8 @@ enum class ActivityType {
     EVENT,
     TASK,
     NOTE,
-    BIRTHDAY
+    BIRTHDAY,
+    COMMEMORATIVE
 }
 
 @Serializable

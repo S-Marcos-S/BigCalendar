@@ -5,8 +5,10 @@ import com.mss.thebigcalendar.data.model.Activity
 import com.mss.thebigcalendar.data.model.ActivityType
 import com.mss.thebigcalendar.data.model.GeminiAction
 import com.mss.thebigcalendar.data.model.GeminiCommandResult
+import com.mss.thebigcalendar.service.RecurrenceIdParser
 import com.mss.thebigcalendar.service.RecurrenceService
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -251,5 +253,64 @@ class ExampleUnitTest {
         assertEquals("FREQ=HOURLY;INTERVAL=8", result.recurrenceRule)
         assertEquals(false, result.isAllDay)
         assertEquals("08:00", result.startTime)
+    }
+
+    @Test
+    fun testRecurrenceIdParser_IgnoresUnderscoresInRegularOrGoogleIds() {
+        assertFalse(RecurrenceIdParser.isRecurringInstanceId("sample_birthday_1"))
+        assertFalse(RecurrenceIdParser.isRecurringInstanceId("google_event_abc_123"))
+        assertNull(RecurrenceIdParser.parse("google_event_abc_123"))
+        assertEquals("google_event_abc_123", RecurrenceIdParser.extractBaseId("google_event_abc_123"))
+
+        val parsedDaily = RecurrenceIdParser.parse("google_event_abc_2026-12-10")
+        assertNotNull(parsedDaily)
+        assertEquals("google_event_abc", parsedDaily?.baseId)
+        assertEquals("2026-12-10", parsedDaily?.date)
+        assertNull(parsedDaily?.time)
+
+        val parsedHourly = RecurrenceIdParser.parse("google_event_abc_2026-12-10_08:30")
+        assertNotNull(parsedHourly)
+        assertEquals("google_event_abc", parsedHourly?.baseId)
+        assertEquals("2026-12-10", parsedHourly?.date)
+        assertEquals("08:30", parsedHourly?.time)
+    }
+
+    @Test
+    fun testGoogleRRuleConversionAndParsing() {
+        assertEquals("RRULE:FREQ=DAILY", recurrenceService.toGoogleRRule("DAILY"))
+        assertEquals("RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR", recurrenceService.toGoogleRRule("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR"))
+        assertEquals("RRULE:FREQ=DAILY;INTERVAL=1;UNTIL=20261231", recurrenceService.toGoogleRRule("FREQ=DAILY;INTERVAL=1;UNTIL=2026-12-31"))
+
+        val baseActivity = testActivity(
+            id = "google_evt_1",
+            title = "Standup",
+            date = "2026-09-04", // Friday
+            recurrenceRule = "RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR"
+        )
+        val instances = recurrenceService.generateRecurringInstances(
+            baseActivity,
+            LocalDate.of(2026, 9, 1),
+            LocalDate.of(2026, 9, 30)
+        )
+        assertEquals(listOf("2026-09-14", "2026-09-18", "2026-09-28"), instances.map { it.date })
+    }
+
+    @Test
+    fun testYearlyLeapDayDoesNotDrift() {
+        val baseActivity = testActivity(
+            id = "leap_1",
+            title = "Leap Day",
+            date = "2024-02-29",
+            recurrenceRule = "YEARLY"
+        )
+        val instances = recurrenceService.generateRecurringInstances(
+            baseActivity,
+            LocalDate.of(2024, 1, 1),
+            LocalDate.of(2028, 12, 31)
+        )
+        assertEquals(
+            listOf("2025-02-28", "2026-02-28", "2027-02-28", "2028-02-29"),
+            instances.map { it.date }
+        )
     }
 }

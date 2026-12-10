@@ -1,72 +1,58 @@
 package com.mss.thebigcalendar.service
 
 import com.mss.thebigcalendar.data.model.Activity
+import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 
 /**
- * Serviço para gerenciar repetições de atividades
+ * Multiplatform recurrence engine shared across targets.
  */
 class RecurrenceService {
 
     /**
-     * Gera todas as instâncias de uma atividade baseada em sua regra de repetição
+     * Generates all recurring instances of [baseActivity] within [[startDate], [endDate]].
+     * Does not include the base occurrence itself (handled separately by calendar views).
      */
     fun generateRecurringInstances(
         baseActivity: Activity,
         startDate: LocalDate,
         endDate: LocalDate
     ): List<Activity> {
-        val recurrenceRule = baseActivity.recurrenceRule ?: return listOf(baseActivity)
-        
+        val rawRule = baseActivity.recurrenceRule ?: return listOf(baseActivity)
+        val recurrenceRule = rawRule.trim().removePrefix("RRULE:")
+
         if (recurrenceRule.isEmpty() || recurrenceRule == "NONE") {
             return listOf(baseActivity)
         }
 
         val instances = mutableListOf<Activity>()
         val baseDate = LocalDate.parse(baseActivity.date)
-        
-        // Gerar instâncias recorrentes
-        when (recurrenceRule) {
-            "HOURLY" -> generateHourlyInstances(baseActivity, baseDate, endDate, instances)
-            "DAILY" -> generateDailyInstances(baseActivity, baseDate, endDate, instances)
-            "WEEKLY" -> generateWeeklyInstances(baseActivity, baseDate, endDate, instances)
-            "MONTHLY" -> generateMonthlyInstances(baseActivity, baseDate, endDate, instances)
-            "YEARLY" -> generateYearlyInstances(baseActivity, baseDate, endDate, instances)
-            else -> parseCustomRecurrenceRule(baseActivity, baseDate, endDate, instances)
-        }
-        
-        return instances
-    }
 
-    private fun generateHourlyInstances(
-        baseActivity: Activity,
-        baseDate: LocalDate,
-        endDate: LocalDate,
-        instances: MutableList<Activity>
-    ) {
-        val interval = parseIntervalFromRule(baseActivity.recurrenceRule ?: "HOURLY")
-        val hoursPerDay = 24
-        val daysPerInterval = if (interval > 0) (interval.toDouble() / hoursPerDay).toInt() else 1
-        
-        var currentDate = baseDate.plusDays(daysPerInterval.toLong())
-        while (!currentDate.isAfter(endDate)) {
-            if (!baseActivity.excludedDates.contains(currentDate.toString())) {
-                instances.add(createRecurringInstance(baseActivity, currentDate))
-            }
-            currentDate = currentDate.plusDays(daysPerInterval.toLong())
+        when (recurrenceRule) {
+            "HOURLY" -> generateCustomHourlyInstancesWithCount(baseActivity, baseDate, startDate, endDate, 1, null, instances)
+            "DAILY" -> generateDailyInstances(baseActivity, baseDate, startDate, endDate, instances)
+            "WEEKLY" -> generateWeeklyInstances(baseActivity, baseDate, startDate, endDate, instances)
+            "MONTHLY" -> generateMonthlyInstances(baseActivity, baseDate, startDate, endDate, instances)
+            "YEARLY" -> generateYearlyInstances(baseActivity, baseDate, startDate, endDate, instances)
+            else -> parseCustomRecurrenceRule(baseActivity, recurrenceRule, baseDate, startDate, endDate, instances)
         }
+
+        return instances
     }
 
     private fun generateDailyInstances(
         baseActivity: Activity,
         baseDate: LocalDate,
+        startDate: LocalDate,
         endDate: LocalDate,
         instances: MutableList<Activity>
     ) {
         var currentDate = baseDate.plusDays(1)
         while (!currentDate.isAfter(endDate)) {
-            if (!baseActivity.excludedDates.contains(currentDate.toString())) {
+            if (!currentDate.isBefore(startDate) && !baseActivity.excludedDates.contains(currentDate.toString())) {
                 instances.add(createRecurringInstance(baseActivity, currentDate))
             }
             currentDate = currentDate.plusDays(1)
@@ -76,12 +62,13 @@ class RecurrenceService {
     private fun generateWeeklyInstances(
         baseActivity: Activity,
         baseDate: LocalDate,
+        startDate: LocalDate,
         endDate: LocalDate,
         instances: MutableList<Activity>
     ) {
         var currentDate = baseDate.plusWeeks(1)
         while (!currentDate.isAfter(endDate)) {
-            if (!baseActivity.excludedDates.contains(currentDate.toString())) {
+            if (!currentDate.isBefore(startDate) && !baseActivity.excludedDates.contains(currentDate.toString())) {
                 instances.add(createRecurringInstance(baseActivity, currentDate))
             }
             currentDate = currentDate.plusWeeks(1)
@@ -91,214 +78,245 @@ class RecurrenceService {
     private fun generateMonthlyInstances(
         baseActivity: Activity,
         baseDate: LocalDate,
+        startDate: LocalDate,
         endDate: LocalDate,
         instances: MutableList<Activity>
     ) {
-        var currentDate = baseDate.plusMonths(1)
-        while (!currentDate.isAfter(endDate)) {
-            val targetDay = minOf(baseDate.dayOfMonth, currentDate.lengthOfMonth())
-            val adjustedDate = currentDate.withDayOfMonth(targetDay)
-            
-            if (!baseActivity.excludedDates.contains(adjustedDate.toString())) {
+        var monthsOffset = 1L
+        while (true) {
+            val monthAnchor = baseDate.plusMonths(monthsOffset)
+            val targetDay = minOf(baseDate.dayOfMonth, monthAnchor.lengthOfMonth())
+            val adjustedDate = monthAnchor.withDayOfMonth(targetDay)
+            if (adjustedDate.isAfter(endDate)) break
+
+            if (!adjustedDate.isBefore(startDate) && !baseActivity.excludedDates.contains(adjustedDate.toString())) {
                 instances.add(createRecurringInstance(baseActivity, adjustedDate))
             }
-            currentDate = currentDate.plusMonths(1)
+            monthsOffset++
         }
     }
 
     private fun generateYearlyInstances(
         baseActivity: Activity,
         baseDate: LocalDate,
+        startDate: LocalDate,
         endDate: LocalDate,
         instances: MutableList<Activity>
     ) {
-        var currentDate = baseDate.plusYears(1)
-        while (!currentDate.isAfter(endDate)) {
-            if (!baseActivity.excludedDates.contains(currentDate.toString())) {
-                instances.add(createRecurringInstance(baseActivity, currentDate))
+        var yearsOffset = 1L
+        while (true) {
+            val yearAnchor = baseDate.plusYears(yearsOffset)
+            val targetDay = minOf(baseDate.dayOfMonth, yearAnchor.lengthOfMonth())
+            val adjustedDate = yearAnchor.withDayOfMonth(targetDay)
+            if (adjustedDate.isAfter(endDate)) break
+
+            if (!adjustedDate.isBefore(startDate) && !baseActivity.excludedDates.contains(adjustedDate.toString())) {
+                instances.add(createRecurringInstance(baseActivity, adjustedDate))
             }
-            currentDate = currentDate.plusYears(1)
+            yearsOffset++
         }
     }
 
     private fun parseCustomRecurrenceRule(
         baseActivity: Activity,
+        rule: String,
         baseDate: LocalDate,
+        startDate: LocalDate,
         endDate: LocalDate,
         instances: MutableList<Activity>
     ) {
         try {
-            val rule = baseActivity.recurrenceRule ?: return
-            val parts = rule.split(";")
-            val freq = parts.find { it.startsWith("FREQ=") }?.substringAfter("=")
-            val interval = parts.find { it.startsWith("INTERVAL=") }?.substringAfter("=")?.toIntOrNull() ?: 1
-            val until = parts.find { it.startsWith("UNTIL=") }?.substringAfter("=")?.let { LocalDate.parse(it) }
-            val count = parts.find { it.startsWith("COUNT=") }?.substringAfter("=")?.toIntOrNull()
-            val byDay = parts.find { it.startsWith("BYDAY=") }?.substringAfter("=")
-            
-            val actualEndDate = when {
-                count != null -> {
-                    when (freq) {
-                        "HOURLY" -> baseDate.plusDays((count * interval / 24).toLong())
-                        "DAILY" -> baseDate.plusDays(count * interval.toLong())
-                        "WEEKLY" -> baseDate.plusWeeks(count * interval.toLong())
-                        "MONTHLY" -> baseDate.plusMonths(count * interval.toLong())
-                        "YEARLY" -> baseDate.plusYears(count * interval.toLong())
-                        else -> endDate
-                    }
+            val cleanRule = rule.trim().removePrefix("RRULE:")
+            val parts = cleanRule.split(";")
+            val freq = parts.find { it.startsWith("FREQ=", ignoreCase = true) }?.substringAfter("=")?.uppercase() ?: "DAILY"
+            val interval = parts.find { it.startsWith("INTERVAL=", ignoreCase = true) }?.substringAfter("=")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+            val until = parts.find { it.startsWith("UNTIL=", ignoreCase = true) }?.substringAfter("=")?.let {
+                try {
+                    if (it.contains("/")) LocalDate.parse(it, DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+                    else if (it.length >= 8 && !it.contains("-")) LocalDate.parse(it.substring(0, 8), DateTimeFormatter.BASIC_ISO_DATE)
+                    else LocalDate.parse(it)
+                } catch (_: Exception) {
+                    null
                 }
-                until != null && until.isBefore(endDate) -> until
-                else -> endDate
             }
-            
+            val count = parts.find { it.startsWith("COUNT=", ignoreCase = true) }?.substringAfter("=")?.toIntOrNull()
+            val byDay = parts.find { it.startsWith("BYDAY=", ignoreCase = true) }?.substringAfter("=")?.uppercase()
+
+            val actualEndDate = if (until != null && until.isBefore(endDate)) until else endDate
+
             when (freq) {
-                "HOURLY" -> generateCustomHourlyInstancesWithCount(baseActivity, baseDate, actualEndDate, interval, count, instances)
-                "DAILY" -> generateCustomDailyInstancesWithCount(baseActivity, baseDate, actualEndDate, interval, count, instances)
-                "WEEKLY" -> generateCustomWeeklyInstancesWithCount(baseActivity, baseDate, actualEndDate, interval, count, byDay, instances)
-                "MONTHLY" -> generateCustomMonthlyInstancesWithCount(baseActivity, baseDate, actualEndDate, interval, count, instances)
-                "YEARLY" -> generateCustomYearlyInstancesWithCount(baseActivity, baseDate, actualEndDate, interval, count, instances)
+                "HOURLY" -> generateCustomHourlyInstancesWithCount(baseActivity, baseDate, startDate, actualEndDate, interval, count, instances)
+                "DAILY" -> generateCustomDailyInstancesWithCount(baseActivity, baseDate, startDate, actualEndDate, interval, count, instances)
+                "WEEKLY" -> generateCustomWeeklyInstancesWithCount(baseActivity, baseDate, startDate, actualEndDate, interval, count, byDay, instances)
+                "MONTHLY" -> generateCustomMonthlyInstancesWithCount(baseActivity, baseDate, startDate, actualEndDate, interval, count, instances)
+                "YEARLY" -> generateCustomYearlyInstancesWithCount(baseActivity, baseDate, startDate, actualEndDate, interval, count, instances)
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
         }
     }
 
     private fun generateCustomHourlyInstancesWithCount(
         baseActivity: Activity,
         baseDate: LocalDate,
+        startDate: LocalDate,
         endDate: LocalDate,
         interval: Int,
         count: Int?,
         instances: MutableList<Activity>
     ) {
-        val baseTime = baseActivity.startTime ?: java.time.LocalTime.of(0, 0)
-        var currentDateTime = baseDate.atTime(baseTime)
-        var occurrenceCount = 0
-        currentDateTime = currentDateTime.plusHours(interval.toLong())
-        
+        val step = interval.coerceAtLeast(1)
+        val baseTime = baseActivity.startTime ?: LocalTime.of(0, 0)
+        var currentDateTime = baseDate.atTime(baseTime).plusHours(step.toLong())
+        var occurrenceCount = 1
+
         while (!currentDateTime.toLocalDate().isAfter(endDate) && (count == null || occurrenceCount < count)) {
             val currentDate = currentDateTime.toLocalDate()
             val currentTime = currentDateTime.toLocalTime()
             occurrenceCount++
-            
-            val instanceId = "${baseActivity.id}_${currentDate}_${currentTime.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))}"
-            if (!baseActivity.excludedInstances.contains(instanceId)) {
+
+            val timeString = currentTime.format(DateTimeFormatter.ofPattern("HH:mm"))
+            val instanceId = "${baseActivity.id}_${currentDate}_${timeString}"
+            if (!currentDate.isBefore(startDate) && !baseActivity.excludedInstances.contains(instanceId)) {
                 instances.add(createRecurringInstanceWithTime(baseActivity, currentDate, currentTime))
             }
-            currentDateTime = currentDateTime.plusHours(interval.toLong())
+            currentDateTime = currentDateTime.plusHours(step.toLong())
         }
     }
 
     private fun generateCustomDailyInstancesWithCount(
         baseActivity: Activity,
         baseDate: LocalDate,
+        startDate: LocalDate,
         endDate: LocalDate,
         interval: Int,
         count: Int?,
         instances: MutableList<Activity>
     ) {
-        var currentDate = baseDate.plusDays(interval.toLong())
-        var occurrenceCount = 0
+        val step = interval.coerceAtLeast(1)
+        var currentDate = baseDate.plusDays(step.toLong())
+        var occurrenceCount = 1
         while (!currentDate.isAfter(endDate) && (count == null || occurrenceCount < count)) {
             occurrenceCount++
-            if (!baseActivity.excludedDates.contains(currentDate.toString())) {
+            if (!currentDate.isBefore(startDate) && !baseActivity.excludedDates.contains(currentDate.toString())) {
                 instances.add(createRecurringInstance(baseActivity, currentDate))
             }
-            currentDate = currentDate.plusDays(interval.toLong())
+            currentDate = currentDate.plusDays(step.toLong())
         }
     }
 
     private fun generateCustomWeeklyInstancesWithCount(
         baseActivity: Activity,
         baseDate: LocalDate,
+        startDate: LocalDate,
         endDate: LocalDate,
         interval: Int,
         count: Int?,
         byDay: String?,
         instances: MutableList<Activity>
     ) {
-        if (byDay == null || byDay.isEmpty()) {
-            var currentDate = baseDate.plusWeeks(interval.toLong())
-            var occurrenceCount = 0
+        val step = interval.coerceAtLeast(1)
+        if (byDay.isNullOrEmpty()) {
+            var currentDate = baseDate.plusWeeks(step.toLong())
+            var occurrenceCount = 1
             while (!currentDate.isAfter(endDate) && (count == null || occurrenceCount < count)) {
                 occurrenceCount++
-                instances.add(createRecurringInstance(baseActivity, currentDate))
-                currentDate = currentDate.plusWeeks(interval.toLong())
+                if (!currentDate.isBefore(startDate) && !baseActivity.excludedDates.contains(currentDate.toString())) {
+                    instances.add(createRecurringInstance(baseActivity, currentDate))
+                }
+                currentDate = currentDate.plusWeeks(step.toLong())
             }
             return
         }
-        
+
         val targetDays = byDay.split(",").mapNotNull { day ->
             when (day.trim()) {
-                "SU" -> 7
-                "MO" -> 1
-                "TU" -> 2
-                "WE" -> 3
-                "TH" -> 4
-                "FR" -> 5
-                "SA" -> 6
+                "SU" -> DayOfWeek.SUNDAY
+                "MO" -> DayOfWeek.MONDAY
+                "TU" -> DayOfWeek.TUESDAY
+                "WE" -> DayOfWeek.WEDNESDAY
+                "TH" -> DayOfWeek.THURSDAY
+                "FR" -> DayOfWeek.FRIDAY
+                "SA" -> DayOfWeek.SATURDAY
                 else -> null
             }
-        }
-        
+        }.distinct().sortedBy { if (it == DayOfWeek.SUNDAY) 0 else it.value }
+
         if (targetDays.isEmpty()) return
-        var occurrenceCount = 0
-        var currentWeekStart = baseDate
-        
+
+        var occurrenceCount = 1
+        // Align to Sunday of the baseDate's week so BYDAY stays within the proper interval week
+        var currentWeekStart = baseDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
+
         while (!currentWeekStart.isAfter(endDate) && (count == null || occurrenceCount < count)) {
-            targetDays.forEach { targetDay ->
-                val targetDate = currentWeekStart.with(java.time.temporal.TemporalAdjusters.nextOrSame(
-                    java.time.DayOfWeek.of(targetDay)
-                ))
-                if (!targetDate.isAfter(endDate) && (count == null || occurrenceCount < count)) {
+            for (dayOfWeek in targetDays) {
+                val targetDate = currentWeekStart.with(TemporalAdjusters.nextOrSame(dayOfWeek))
+                if (targetDate.isAfter(baseDate) && !targetDate.isAfter(endDate) && (count == null || occurrenceCount < count)) {
                     occurrenceCount++
-                    if (!baseActivity.excludedDates.contains(targetDate.toString())) {
+                    if (!targetDate.isBefore(startDate) && !baseActivity.excludedDates.contains(targetDate.toString())) {
                         instances.add(createRecurringInstance(baseActivity, targetDate))
                     }
                 }
             }
-            currentWeekStart = currentWeekStart.plusWeeks(interval.toLong())
+            currentWeekStart = currentWeekStart.plusWeeks(step.toLong())
         }
     }
 
     private fun generateCustomMonthlyInstancesWithCount(
         baseActivity: Activity,
         baseDate: LocalDate,
+        startDate: LocalDate,
         endDate: LocalDate,
         interval: Int,
         count: Int?,
         instances: MutableList<Activity>
     ) {
-        var currentDate = baseDate.plusMonths(interval.toLong())
-        var occurrenceCount = 0
-        while (!currentDate.isAfter(endDate) && (count == null || occurrenceCount < count)) {
+        val step = interval.coerceAtLeast(1)
+        var monthsOffset = step.toLong()
+        var occurrenceCount = 1
+        while (count == null || occurrenceCount < count) {
+            val monthAnchor = baseDate.plusMonths(monthsOffset)
+            val targetDay = minOf(baseDate.dayOfMonth, monthAnchor.lengthOfMonth())
+            val adjustedDate = monthAnchor.withDayOfMonth(targetDay)
+            if (adjustedDate.isAfter(endDate)) break
+
             occurrenceCount++
-            val targetDay = minOf(baseDate.dayOfMonth, currentDate.lengthOfMonth())
-            val adjustedDate = currentDate.withDayOfMonth(targetDay)
-            instances.add(createRecurringInstance(baseActivity, adjustedDate))
-            currentDate = currentDate.plusMonths(interval.toLong())
+            if (!adjustedDate.isBefore(startDate) && !baseActivity.excludedDates.contains(adjustedDate.toString())) {
+                instances.add(createRecurringInstance(baseActivity, adjustedDate))
+            }
+            monthsOffset += step.toLong()
         }
     }
 
     private fun generateCustomYearlyInstancesWithCount(
         baseActivity: Activity,
         baseDate: LocalDate,
+        startDate: LocalDate,
         endDate: LocalDate,
         interval: Int,
         count: Int?,
         instances: MutableList<Activity>
     ) {
-        var currentDate = baseDate.plusYears(interval.toLong())
-        var occurrenceCount = 0
-        while (!currentDate.isAfter(endDate) && (count == null || occurrenceCount < count)) {
+        val step = interval.coerceAtLeast(1)
+        var yearsOffset = step.toLong()
+        var occurrenceCount = 1
+        while (count == null || occurrenceCount < count) {
+            val yearAnchor = baseDate.plusYears(yearsOffset)
+            val targetDay = minOf(baseDate.dayOfMonth, yearAnchor.lengthOfMonth())
+            val adjustedDate = yearAnchor.withDayOfMonth(targetDay)
+            if (adjustedDate.isAfter(endDate)) break
+
             occurrenceCount++
-            instances.add(createRecurringInstance(baseActivity, currentDate))
-            currentDate = currentDate.plusYears(interval.toLong())
+            if (!adjustedDate.isBefore(startDate) && !baseActivity.excludedDates.contains(adjustedDate.toString())) {
+                instances.add(createRecurringInstance(baseActivity, adjustedDate))
+            }
+            yearsOffset += step.toLong()
         }
     }
 
-    private fun createRecurringInstanceWithTime(baseActivity: Activity, date: LocalDate, time: java.time.LocalTime): Activity {
+    private fun createRecurringInstanceWithTime(baseActivity: Activity, date: LocalDate, time: LocalTime): Activity {
+        val timeString = time.format(DateTimeFormatter.ofPattern("HH:mm"))
         return baseActivity.copy(
-            id = "${baseActivity.id}_${date}_${time}",
+            id = "${baseActivity.id}_${date}_${timeString}",
             date = date.toString(),
             startTime = time
         )
@@ -313,9 +331,9 @@ class RecurrenceService {
 
     private fun parseIntervalFromRule(rule: String): Int {
         return try {
-            val intervalMatch = Regex("INTERVAL=(\\\\d+)").find(rule)
-            intervalMatch?.groupValues?.get(1)?.toInt() ?: 1
-        } catch (e: Exception) {
+            val intervalMatch = Regex("INTERVAL=(\\d+)").find(rule)
+            intervalMatch?.groupValues?.get(1)?.toInt()?.coerceAtLeast(1) ?: 1
+        } catch (_: Exception) {
             1
         }
     }
