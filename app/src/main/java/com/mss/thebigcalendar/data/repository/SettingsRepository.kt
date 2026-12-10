@@ -78,6 +78,7 @@ class SettingsRepository(private val context: Context) {
         val IS_LAUNCHER_SYNC_ENABLED = booleanPreferencesKey("is_launcher_sync_enabled")
         val SYNC_LAUNCHER_TO_GOOGLE = booleanPreferencesKey("sync_launcher_to_google")
         val PENDING_LAUNCHER_GOOGLE_SYNC_IDS = stringSetPreferencesKey("pending_launcher_google_sync_ids")
+        val DISMISSED_STABLE_UPDATE_VERSION = stringPreferencesKey("dismissed_stable_update_version")
     }
 
     val isEncryptionEnabled: Flow<Boolean> = context.dataStore.data
@@ -511,6 +512,17 @@ class SettingsRepository(private val context: Context) {
             context.dataStore.edit { preferences ->
                 val current = preferences[PreferencesKeys.PENDING_LAUNCHER_GOOGLE_SYNC_IDS] ?: emptySet()
                 preferences[PreferencesKeys.PENDING_LAUNCHER_GOOGLE_SYNC_IDS] = current - ids
+            }
+        }
+
+        val dismissedStableUpdateVersion: Flow<String> = context.dataStore.data
+            .map { preferences ->
+                preferences[PreferencesKeys.DISMISSED_STABLE_UPDATE_VERSION] ?: ""
+            }
+
+        suspend fun saveDismissedStableUpdateVersion(version: String) {
+            context.dataStore.edit { preferences ->
+                preferences[PreferencesKeys.DISMISSED_STABLE_UPDATE_VERSION] = version
             }
         }
     }

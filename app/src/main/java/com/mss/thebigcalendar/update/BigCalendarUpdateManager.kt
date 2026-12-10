@@ -62,6 +62,9 @@ object BigCalendarUpdateManager {
     private val _updateInfo = MutableStateFlow<BigCalendarUpdateInfo?>(null)
     val updateInfo: StateFlow<BigCalendarUpdateInfo?> = _updateInfo.asStateFlow()
 
+    private val _stableUpdateInfo = MutableStateFlow<BigCalendarUpdateInfo?>(null)
+    val stableUpdateInfo: StateFlow<BigCalendarUpdateInfo?> = _stableUpdateInfo.asStateFlow()
+
     private val _downloadState = MutableStateFlow<BigCalendarDownloadState>(BigCalendarDownloadState.Idle)
     val downloadState: StateFlow<BigCalendarDownloadState> = _downloadState.asStateFlow()
 
@@ -76,7 +79,9 @@ object BigCalendarUpdateManager {
                 val lastCheck = prefs.getLong(PREF_LAST_CHECK, 0L)
                 val now = System.currentTimeMillis()
                 val currentCached = _updateInfo.value
-                if (!force && currentCached != null && (now - lastCheck) < CHECK_INTERVAL_MS) {
+                if (!force && currentCached != null && _stableUpdateInfo.value != null &&
+                    (now - lastCheck) < CHECK_INTERVAL_MS
+                ) {
                     return@withContext currentCached
                 }
 
@@ -85,7 +90,7 @@ object BigCalendarUpdateManager {
                 val currentIsBeta = BuildConfig.IS_BETA_BUILD
                 val currentBuildTimeMs = BuildConfig.BUILD_TIME_MILLIS
 
-                val releaseJson = fetchBestReleaseJson(
+                val (channelReleaseJson, stableReleaseJson) = fetchBestReleaseCandidates(
                     currentVersion = currentVersion,
                     isBetaTester = isBetaTester,
                     currentSha = currentSha,
@@ -95,23 +100,26 @@ object BigCalendarUpdateManager {
 
                 prefs.edit().putLong(PREF_LAST_CHECK, now).apply()
 
-                if (releaseJson == null) {
-                    val noUpdate = BigCalendarUpdateInfo(
-                        hasUpdate = false,
-                        latestVersion = currentVersion,
-                        currentVersion = currentVersion,
-                        releaseNotes = "",
-                        downloadUrl = "",
-                        publishedAt = "",
-                        isBeta = false
-                    )
-                    _updateInfo.value = noUpdate
-                    return@withContext noUpdate
-                }
+                val noUpdate = BigCalendarUpdateInfo(
+                    hasUpdate = false,
+                    latestVersion = currentVersion,
+                    currentVersion = currentVersion,
+                    releaseNotes = "",
+                    downloadUrl = "",
+                    publishedAt = "",
+                    isBeta = false
+                )
 
-                val info = parseReleaseObject(releaseJson, currentVersion, hasUpdate = true)
-                _updateInfo.value = info
-                return@withContext info
+                val channelInfo = channelReleaseJson?.let {
+                    parseReleaseObject(it, currentVersion, hasUpdate = true)
+                } ?: noUpdate
+                val stableInfo = stableReleaseJson?.let {
+                    parseReleaseObject(it, currentVersion, hasUpdate = true)
+                }?.takeIf { !it.isBeta } ?: noUpdate
+
+                _updateInfo.value = channelInfo
+                _stableUpdateInfo.value = stableInfo
+                return@withContext channelInfo
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to check for updates: ${e.message}")
                 null
@@ -119,31 +127,44 @@ object BigCalendarUpdateManager {
         }
     }
 
-    private fun fetchBestReleaseJson(
+    private fun fetchBestReleaseCandidates(
         currentVersion: String,
         isBetaTester: Boolean,
         currentSha: String,
         currentIsBeta: Boolean,
         currentBuildTimeMs: Long
-    ): JSONObject? {
+    ): Pair<JSONObject?, JSONObject?> {
         val releasesText = httpGet(GITHUB_RELEASES_API_URL)
         if (releasesText != null) {
             val array = runCatching { JSONArray(releasesText) }.getOrNull()
             if (array != null && array.length() > 0) {
-                return findBestUpdate(
+                val stableBest = findBestUpdate(
                     releases = array,
                     currentVersion = currentVersion,
-                    isBetaTester = isBetaTester,
+                    isBetaTester = false,
                     currentSha = currentSha,
                     currentIsBeta = currentIsBeta,
                     currentBuildTimeMs = currentBuildTimeMs
                 )
+                val channelBest = if (!isBetaTester) {
+                    stableBest
+                } else {
+                    findBestUpdate(
+                        releases = array,
+                        currentVersion = currentVersion,
+                        isBetaTester = true,
+                        currentSha = currentSha,
+                        currentIsBeta = currentIsBeta,
+                        currentBuildTimeMs = currentBuildTimeMs
+                    )
+                }
+                return channelBest to stableBest
             }
         }
 
         // Fallback to stable latest tag
-        val latestText = httpGet(GITHUB_LATEST_RELEASE_URL) ?: return null
-        val latestObj = runCatching { JSONObject(latestText) }.getOrNull() ?: return null
+        val latestText = httpGet(GITHUB_LATEST_RELEASE_URL) ?: return null to null
+        val latestObj = runCatching { JSONObject(latestText) }.getOrNull() ?: return null to null
         val tagName = latestObj.optString("tag_name", "")
         val name = latestObj.optString("name", "")
         val body = latestObj.optString("body", "")
@@ -152,7 +173,7 @@ object BigCalendarUpdateManager {
             tagName.contains("beta", ignoreCase = true) ||
             name.contains("beta", ignoreCase = true)
 
-        if (isPrerelease && !isBetaTester) return null
+        if (isPrerelease && !isBetaTester) return null to null
 
         val remoteSha = extractCommitShaFromBody(body)
         val publishedMs = parseIsoMillis(latestObj.optString("published_at", ""))
@@ -162,7 +183,9 @@ object BigCalendarUpdateManager {
         val isPromotionToStable = !isPrerelease && currentIsBeta && isVersionEqual(latestVersion, currentVersion)
 
         val shouldUpdate = isVersionGreater(latestVersion, currentVersion) || isPromotionToStable || isNewerSameBeta
-        return if (shouldUpdate) latestObj else null
+        val candidate = if (shouldUpdate) latestObj else null
+        val stableCandidate = if (candidate != null && !isPrerelease) candidate else null
+        return candidate to stableCandidate
     }
 
     private fun findBestUpdate(
@@ -272,13 +295,68 @@ object BigCalendarUpdateManager {
         )
     }
 
-    private fun cleanReleaseBody(rawBody: String): String {
-        val lines = rawBody.lines().filterNot { line ->
-            val trimmed = line.trim()
-            trimmed.startsWith("Built automatically from commit", ignoreCase = true) ||
+    /**
+     * Strips download footers, redundant top release headings, and Unicode emojis
+     * so in-app changelogs remain minimalist and emoji-free.
+     */
+    internal fun cleanReleaseBody(rawBody: String): String {
+        val cleanedLines = mutableListOf<String>()
+        var inDownloadFooter = false
+        for (rawLine in rawBody.lines()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.equals("### Direct APK Download", ignoreCase = true)) {
+                inDownloadFooter = true
+                continue
+            }
+            if (inDownloadFooter) {
+                if (trimmed.startsWith("- [Download Release APK]", ignoreCase = true) ||
+                    trimmed.startsWith("Built automatically from commit", ignoreCase = true) ||
+                    trimmed.isEmpty()
+                ) {
+                    continue
+                }
+                inDownloadFooter = false
+            }
+            if (trimmed.startsWith("Built automatically from commit", ignoreCase = true) ||
                 trimmed.startsWith("**APK SHA256", ignoreCase = true)
+            ) {
+                continue
+            }
+            val withoutEmojis = stripEmojis(trimmed)
+            if (withoutEmojis.isNotEmpty()) {
+                cleanedLines.add(withoutEmojis)
+            }
         }
-        return lines.joinToString("\n").trim()
+        // Drop redundant top heading like "### Big Calendar v1.9.0" when details follow
+        if (cleanedLines.size > 1 &&
+            cleanedLines.first().startsWith("#") &&
+            cleanedLines.first().contains("Big Calendar", ignoreCase = true)
+        ) {
+            cleanedLines.removeAt(0)
+        }
+        return cleanedLines.joinToString("\n").trim()
+    }
+
+    internal fun stripEmojis(input: String): String {
+        if (input.isEmpty()) return input
+        val sb = StringBuilder(input.length)
+        var i = 0
+        while (i < input.length) {
+            val cp = input.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            val isEmoji = cp in 0x1F000..0x1FAFF ||
+                cp in 0x2600..0x27BF ||
+                cp in 0x231A..0x23FA ||
+                cp in 0xFE00..0xFE0F ||
+                cp == 0x200D ||
+                cp == 0x20E3 ||
+                cp in 0xE0020..0xE007F
+            if (!isEmoji) {
+                sb.appendCodePoint(cp)
+            }
+            i += charCount
+        }
+        return sb.toString().replace(Regex("\\s{2,}"), " ").trim()
     }
 
     private fun openHttpsConnection(

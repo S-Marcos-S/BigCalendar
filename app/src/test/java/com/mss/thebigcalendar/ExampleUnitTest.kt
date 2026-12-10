@@ -13,6 +13,7 @@ import com.mss.thebigcalendar.data.model.toActivity
 import com.mss.thebigcalendar.data.service.BackupService
 import com.mss.thebigcalendar.service.RecurrenceIdParser
 import com.mss.thebigcalendar.service.RecurrenceService
+import com.mss.thebigcalendar.update.BigCalendarUpdateManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -404,5 +405,25 @@ class ExampleUnitTest {
         )
 
         assertEquals(setOf("launcher_new"), result)
+    }
+
+    @Test
+    fun testUpdateManagerCleanReleaseBody_StripsFooterAndEmojis() {
+        val raw = """
+            ### Big Calendar v1.9.0
+            - \uD83D\uDE80 Nova tela inicial minimalista
+            - \u2728 Correcoes de sincronizacao
+
+            ### Direct APK Download
+            - [Download Release APK](https://github.com/S-Marcos-S/BigCalendar/releases/download/v1.9.0/Big_Calendar-release.apk)
+
+            Built automatically from commit `abc1234`.
+        """.trimIndent()
+
+        val cleaned = BigCalendarUpdateManager.cleanReleaseBody(raw)
+        assertEquals(
+            "- Nova tela inicial minimalista\n- Correcoes de sincronizacao",
+            cleaned
+        )
     }
 }
