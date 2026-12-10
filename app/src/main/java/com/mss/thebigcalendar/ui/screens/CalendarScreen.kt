@@ -1006,10 +1006,7 @@ fun AnimatedMonthlyCalendar(
                 this.rotationY = animationValues.rotationY
                 this.rotationZ = animationValues.rotationZ
                 this.alpha = animationValues.alpha
-                this.shadowElevation = animationValues.shadowElevation
-                if (isAnimating) {
-                    println("DEBUG: Aplicando animação ${animationType.name} - scale: ${animationValues.scaleX}, alpha: ${animationValues.alpha}")
-                }
+                this.shadowElevation = 0f
             }
             // nenhum manipulador de pinça aqui
             .pointerInput(Unit) {

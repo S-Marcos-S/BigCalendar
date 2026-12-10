@@ -1,4 +1,3 @@
-### Big Calendar v1.8.20
-- Fixed sidebar getting stuck open and freezing UI interactions after returning from recent apps due to cancelled drag state and desynchronized drawer/ViewModel state.
-- Replaced vertical-intercepting drawer drag with horizontal drag handling, explicit onDragCancel/finally resets, lifecycle pause/stop/resume cleanup, and synchronized scrim dismissal.
+### Big Calendar v1.8.21
+- Removed unintended shadowElevation (2f) from AnimatedMonthlyCalendar and CalendarAnimationState that drew thin dark horizontal lines above weekday headers and above the calendar resize bar in light theme.
 ---
